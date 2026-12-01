@@ -160,10 +160,22 @@ function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"])
   return account.email;
 }
 
+// Newer GPT-6 models can reach the catalog before Codex ships their metadata, so they arrive
+// with no reasoning efforts. Codex still accepts the effort on the turn, so offer the GPT-6
+// ladder instead of hiding the selector (and the Ultra effort) for those models.
+const GPT6_FALLBACK_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+
+function codexReasoningEfforts(model: CodexSchema.V2ModelListResponse__Model): readonly string[] {
+  if (model.supportedReasoningEfforts.length > 0) {
+    return model.supportedReasoningEfforts.map(({ reasoningEffort }) => reasoningEffort);
+  }
+  return /^gpt-6(?:[.-]|$)/.test(model.model) ? GPT6_FALLBACK_REASONING_EFFORTS : [];
+}
+
 export function mapCodexModelCapabilities(
   model: CodexSchema.V2ModelListResponse__Model,
 ): ModelCapabilities {
-  const reasoningOptions = model.supportedReasoningEfforts.map(({ reasoningEffort }) =>
+  const reasoningOptions = codexReasoningEfforts(model).map((reasoningEffort) =>
     reasoningEffort ===
     (codexModelFamily(model.model) === "gpt-6-astra" ? "medium" : model.defaultReasoningEffort)
       ? {

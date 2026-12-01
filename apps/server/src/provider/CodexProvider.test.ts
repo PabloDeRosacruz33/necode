@@ -171,3 +171,41 @@ it("ignores custom models that shadow a preferred slug", () => {
 
   assert.deepStrictEqual(models.find((model) => model.isDefault)?.slug, "gpt-5.4");
 });
+
+it("offers the GPT-6 reasoning ladder when the catalog lists no efforts", () => {
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "medium",
+    description: "New model without metadata",
+    displayName: "GPT-6.2-Astra",
+    hidden: false,
+    id: "gpt-6.2-astra",
+    isDefault: false,
+    model: "gpt-6.2-astra",
+    supportedReasoningEfforts: [],
+  });
+  const reasoning = capabilities.optionDescriptors?.find(
+    (option) => option.id === "reasoningEffort",
+  );
+  assert.deepStrictEqual(
+    reasoning?.type === "select" ? reasoning.options.map((option) => option.id) : [],
+    ["low", "medium", "high", "xhigh", "max", "ultra"],
+  );
+});
+
+it("keeps non GPT-6 models without efforts free of a reasoning selector", () => {
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "medium",
+    description: "Model without reasoning",
+    displayName: "Other",
+    hidden: false,
+    id: "other-model",
+    isDefault: false,
+    model: "other-model",
+    supportedReasoningEfforts: [],
+  });
+  assert.isUndefined(
+    capabilities.optionDescriptors?.find((option) => option.id === "reasoningEffort"),
+  );
+});
