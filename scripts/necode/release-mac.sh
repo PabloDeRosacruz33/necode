@@ -39,8 +39,11 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "Commit your changes first: the release is built from HEAD." >&2
   exit 1
 fi
-BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-git push origin "$BRANCH"
+TARGET_BRANCH="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null | sed 's#^origin/##' || true)"
+if [ -z "$TARGET_BRANCH" ]; then
+  TARGET_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+fi
+git push origin "HEAD:$TARGET_BRANCH"
 
 # The server reports its package version to clients, which wait for it after an update; without
 # this every build said 0.1.0 and "update everything" never saw the Mac mini come back.
