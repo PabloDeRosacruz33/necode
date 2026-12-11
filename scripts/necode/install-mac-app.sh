@@ -40,6 +40,31 @@ wait_until() { # seconds, condition...
   until "$@"; do [ "$SECONDS" -ge "$deadline" ] && return 1; sleep 2; done
 }
 not() { ! "$@"; }
+
+# Safely compacts statev2.sqlite while Necode is fully stopped: drops dead legacy v1 events once v2
+# projections exist, enables incremental auto_vacuum, and VACUUMs when substantial space can be freed.
+compact_db_offline() {
+  [ -f "$DB" ] || return 0
+  local v2_threads v1_events auto_vac freelist before_mb after_mb
+  v2_threads="$(sqlite3 -readonly "$DB" "select count(*) from orchestration_v2_projection_threads;" 2>/dev/null || echo 0)"
+  v1_events="$(sqlite3 -readonly "$DB" "select count(*) from orchestration_events;" 2>/dev/null || echo 0)"
+  auto_vac="$(sqlite3 -readonly "$DB" "pragma auto_vacuum;" 2>/dev/null || echo 2)"
+  freelist="$(sqlite3 -readonly "$DB" "pragma freelist_count;" 2>/dev/null || echo 0)"
+  if [ "$v2_threads" -le 0 ]; then
+    return 0
+  fi
+  if [ "$v1_events" -le 10000 ] && [ "$auto_vac" != "0" ] && [ "$freelist" -le 100000 ]; then
+    return 0
+  fi
+  before_mb="$(du -m "$DB" | awk '{print $1}')"
+  log "Compacting $DB offline (before=${before_mb}MB v1_events=$v1_events auto_vacuum=$auto_vac freelist=$freelist)"
+  if sqlite3 "$DB" "PRAGMA busy_timeout=5000; DELETE FROM orchestration_events; PRAGMA auto_vacuum=INCREMENTAL; VACUUM;" >>"$STATE/install.log" 2>&1; then
+    after_mb="$(du -m "$DB" | awk '{print $1}')"
+    log "Compacted $DB offline: ${before_mb}MB -> ${after_mb}MB"
+  else
+    log "Offline compaction skipped due to sqlite error (app install continues)."
+  fi
+}
 done_job() {
   rm -f "$STATE/$LABEL.plist"
   launchctl remove "$LABEL" 2>/dev/null
@@ -103,6 +128,9 @@ run() {
     result "NOT INSTALLED: Necode did not quit within two minutes. Nothing was changed; Necode is open."
     done_job
   fi
+
+  # 2.5. Reclaim dead v1 events and enable incremental auto_vacuum while Necode is cleanly stopped.
+  compact_db_offline
 
   # 3. Swap, keeping the previous app, and check the server comes back.
   rm -rf "$STATE/previous" && mkdir -p "$STATE/previous"

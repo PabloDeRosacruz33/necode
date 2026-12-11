@@ -289,6 +289,62 @@ describe("ClaudeAdapterV2 native resume history", () => {
       "completed-tool",
     );
   });
+
+  it.layer(NodeServices.layer)("transcript tail resume", (it) => {
+    it.effect("reads trailing conversation rows directly from a large transcript tail", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-resume-tail-" });
+        const cwd = NodePath.join(root, "workspace");
+        const claudeHome = NodePath.join(root, "claude-home");
+        yield* fs.makeDirectory(cwd, { recursive: true });
+        const physicalCwd = yield* fs.realPath(cwd);
+        const projectDir = NodePath.join(
+          claudeHome,
+          "projects",
+          physicalCwd.replace(/[^a-zA-Z0-9]/g, "-"),
+        );
+        yield* fs.makeDirectory(projectDir, { recursive: true });
+        const sessionId = "session-tail-fast";
+        const bigLine = JSON.stringify({
+          type: "user",
+          uuid: "old-big",
+          message: { content: "x".repeat(4096) },
+        });
+        const lastOk = JSON.stringify({
+          type: "assistant",
+          uuid: "last-ok",
+          message: { model: "claude-opus-5-5", content: [{ type: "text", text: "done" }] },
+        });
+        const trailingAbort = JSON.stringify({
+          type: "user",
+          uuid: "abort-1",
+          message: { content: [{ type: "text", text: "[Request interrupted by user]" }] },
+        });
+        yield* fs.writeFileString(
+          NodePath.join(projectDir, `${sessionId}.jsonl`),
+          `${bigLine}\n${lastOk}\n${trailingAbort}\n`,
+        );
+        const tail = yield* ClaudeAdapterV2.readClaudeResumeTailMessages({
+          sessionId,
+          cwd,
+          environment: { CLAUDE_CONFIG_DIR: claudeHome },
+          maxBytes: 1024,
+        });
+        assert.isDefined(tail);
+        assert.equal(ClaudeAdapterV2.claudeResumeSessionAt(tail!), "last-ok");
+
+        // If a truncated tail contains only trailing aborts, fall back to the full SDK scan.
+        const abortOnlyTail = yield* ClaudeAdapterV2.readClaudeResumeTailMessages({
+          sessionId,
+          cwd,
+          environment: { CLAUDE_CONFIG_DIR: claudeHome },
+          maxBytes: 140,
+        });
+        assert.isUndefined(abortOnlyTail);
+      }),
+    );
+  });
 });
 
 describe("ClaudeAdapterV2 runtime query policy", () => {

@@ -216,6 +216,7 @@ import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
+  claudeProjectDirName,
   claudeSignedOutMessage,
   ensureClaudeTranscriptForCwd,
   makeClaudeEnvironment,
@@ -1662,6 +1663,111 @@ export function claudeResumeSessionAt(
 const CLAUDE_TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
 // A long terminal exchange pushes that message out of the tail; one wider read looks for it.
 const CLAUDE_TRANSCRIPT_WIDE_TAIL_BYTES = 32 * 1024 * 1024;
+// Keep Claude Code warm across normal human pauses (matches Claude's 1h prompt cache window
+// instead of reaping after 2m and paying a cold CLI boot + MCP handshake on every reply).
+const CLAUDE_IDLE_TIMEOUT_MS = 45 * 60 * 1000;
+// On resume without an explicit resumeSessionAt, only trailing synthetic/abort rows matter; reading
+// the tail directly avoids spawning a worker to JSON-stringify 100+ MB transcripts over stdout.
+const CLAUDE_RESUME_TAIL_BYTES = 512 * 1024;
+
+function parseClaudeResumeTailLines(
+  lines: ReadonlyArray<string>,
+): ReadonlyArray<ClaudeHistoryMessage> {
+  const messages: Array<ClaudeHistoryMessage> = [];
+  for (const line of lines) {
+    if (line.trim().length === 0) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isClaudeTranscriptConversationLine(entry)) continue;
+    if (field(entry, "isSidechain") === true || field(entry, "isMeta") === true) continue;
+    const uuid = field(entry, "uuid");
+    if (typeof uuid !== "string") continue;
+    messages.push({
+      type: entry.type,
+      uuid,
+      ...(field(entry, "isQueuedCommand") === undefined
+        ? {}
+        : { isQueuedCommand: field(entry, "isQueuedCommand") }),
+      message: {
+        content: entry.message.content,
+        ...(field(entry.message, "model") === undefined
+          ? {}
+          : { model: field(entry.message, "model") }),
+      },
+    });
+  }
+  return messages;
+}
+
+export const readClaudeResumeTailMessages = Effect.fn(
+  "ClaudeAdapterV2.readClaudeResumeTailMessages",
+)(function* (input: {
+  readonly sessionId: string;
+  readonly cwd: string | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly maxBytes?: number;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const claudeHome = claudeConfigDirOf(
+    path,
+    input.environment,
+    input.environment.HOME ?? NodeOS.homedir(),
+  );
+  const projectsDir = path.join(claudeHome, "projects");
+  const fileName = `${input.sessionId}.jsonl`;
+  let transcriptPath: string | undefined;
+  if (input.cwd !== undefined) {
+    const physicalCwd = yield* fileSystem
+      .realPath(input.cwd)
+      .pipe(Effect.orElseSucceed(() => input.cwd!));
+    const direct = path.join(projectsDir, claudeProjectDirName(physicalCwd), fileName);
+    if (yield* fileSystem.exists(direct).pipe(Effect.orElseSucceed(() => false))) {
+      transcriptPath = direct;
+    }
+  }
+  if (transcriptPath === undefined) {
+    const entries = yield* fileSystem
+      .readDirectory(projectsDir)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+    let newestMtime = -1;
+    for (const entry of entries) {
+      const candidate = path.join(projectsDir, entry, fileName);
+      const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "File") continue;
+      const mtime = Option.getOrUndefined(info.value.mtime)?.getTime() ?? 0;
+      if (mtime > newestMtime) {
+        newestMtime = mtime;
+        transcriptPath = candidate;
+      }
+    }
+  }
+  if (transcriptPath === undefined) return undefined;
+  const maxBytes = input.maxBytes ?? CLAUDE_RESUME_TAIL_BYTES;
+  const tail = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* fileSystem.open(transcriptPath, { flag: "r" });
+      const size = Number((yield* handle.stat).size);
+      if (size === 0) return { lines: [] as Array<string>, wholeFile: true };
+      const start = Math.max(0, size - maxBytes);
+      yield* handle.seek(BigInt(start), "start");
+      const bytes = yield* handle.readAlloc(size - start);
+      const lines = (Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : "").split("\n");
+      if (start > 0) lines.shift();
+      return { lines, wholeFile: start === 0 };
+    }),
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  if (tail === undefined) return undefined;
+  const messages = parseClaudeResumeTailLines(tail.lines);
+  if (messages.length === 0) return undefined;
+  // If trailing aborts reach the very beginning of a truncated tail, fall back to the full SDK scan.
+  if (!tail.wholeFile && claudeMessagesBeforeTrailingAborts(messages) === 0) return undefined;
+  return messages;
+});
 
 /** Whether a live process missed messages a terminal `claude --resume` appended to its session.
  * Anchors on the last message the process emitted; Claude flushes the file after streaming, so
@@ -1948,17 +2054,31 @@ export const layerQueryRunner: Layer.Layer<
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
       if (input.resume && sdkOptions.resume !== undefined) {
-        const messages = yield* runClaudeWorker({
-          method: "getSessionMessages",
-          sessionId: sdkOptions.resume,
-          options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
-          environment: sdkOptions.env ?? hostEnvironment,
-        }).pipe(
-          Effect.flatMap(decodeClaudeHistoryMessages),
-          Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(Path.Path, path),
-        );
+        const tailMessages =
+          resumeSessionAt === undefined
+            ? yield* readClaudeResumeTailMessages({
+                sessionId: sdkOptions.resume,
+                cwd: sdkOptions.cwd,
+                environment: sdkOptions.env ?? hostEnvironment,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              )
+            : undefined;
+        const messages =
+          tailMessages !== undefined
+            ? tailMessages
+            : yield* runClaudeWorker({
+                method: "getSessionMessages",
+                sessionId: sdkOptions.resume,
+                options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
+                environment: sdkOptions.env ?? hostEnvironment,
+              }).pipe(
+                Effect.flatMap(decodeClaudeHistoryMessages),
+                Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.provideService(Path.Path, path),
+              );
         const boundary =
           resumeSessionAt === undefined
             ? messages.length
@@ -2665,9 +2785,10 @@ export function claudeQueryEnvironment(
 }
 
 // Claude Code's auto tool search sends every MCP schema in full while they fit under a share of the
-// context window, which T3's tools do on 1M models. auto:0 already means on and auto:100 off.
+// context window, which T3's tools do on 1M models. Force deferred tool search whenever the user
+// did not explicitly opt out (auto:100 or false), including when ENABLE_TOOL_SEARCH is unset.
 function claudeToolSearchOverride(value: string | undefined): "true" | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) return "true";
   if (value === "auto") return "true";
   if (!value.startsWith("auto:")) return undefined;
   const percent = parseClaudeInteger(value.slice("auto:".length));
@@ -16596,6 +16717,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
           providerSessionId: input.providerSessionId,
+          idleTimeoutMs: CLAUDE_IDLE_TIMEOUT_MS,
           get providerSession() {
             const phase = reportedStartupPhase ?? (nextTurnLaunches() ? "launch" : undefined);
             return phase === undefined ? session : { ...session, startupPhase: phase };

@@ -75,11 +75,11 @@ const liveProcess = Effect.acquireRelease(
 
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
   const defaultObservabilityConfig = {
-    traceMinLevel: "Info",
+    traceMinLevel: "Warn",
     traceTimingEnabled: true,
     traceBatchWindowMs: 1_000,
     traceMaxBytes: 10 * 1024 * 1024,
-    traceMaxFiles: 10,
+    traceMaxFiles: 3,
     otlpTracesUrl: undefined,
     otlpMetricsUrl: undefined,
     otlpLogsUrl: undefined,

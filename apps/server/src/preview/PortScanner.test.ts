@@ -173,11 +173,11 @@ effectIt.effect("skips scheduled scans while no client is in the foreground", ()
     expect(afterInitialScan).toBeGreaterThan(0);
 
     foreground = false;
-    yield* TestClock.adjust(Duration.seconds(15));
+    yield* TestClock.adjust(Duration.seconds(45));
     expect(lsofRuns).toBe(afterInitialScan);
 
     foreground = true;
-    yield* TestClock.adjust(Duration.seconds(3));
+    yield* TestClock.adjust(Duration.seconds(15));
     expect(lsofRuns).toBeGreaterThan(afterInitialScan);
   }).pipe(Effect.scoped, Effect.provide(layer));
 });

@@ -96,7 +96,8 @@ export interface AgentCommandStopWatcher {
 /** `0` turns off listener discovery; configured preview URLs are still probed. */
 const PORT_DISCOVERY_ENV = "T3CODE_PORT_DISCOVERY";
 
-const POLL_INTERVAL = Duration.seconds(3);
+// Necode: 15s (instead of 3s) cuts continuous background `lsof` spawns by 5x on the Mac mini.
+const POLL_INTERVAL = Duration.seconds(15);
 /** Metro and Expo's dev server start at 8081 and move up when it is taken. */
 const isMetroPort = (port: number) => port >= 8081 && port <= 8099;
 /**
@@ -610,7 +611,7 @@ const isNoSuchProcess = (cause: unknown): boolean =>
 const isCommandNotFound = (error: ProcessRunner.ProcessSpawnError): boolean =>
   PlatformError.isPlatformError(error.cause) && error.cause.reason._tag === "NotFound";
 
-/** @public Service construction is part of the canonical Effect module API. */
+/** @public */
 export const makeWith = Effect.fn("PortDiscovery.make")(function* (options: {
   readonly minimumListenAgeMs: number;
 }) {
@@ -900,7 +901,10 @@ export const makeWith = Effect.fn("PortDiscovery.make")(function* (options: {
     metroOnly
       ? probeMetro(url)
       : probePage(url).pipe(
-          Effect.flatMap((page) => (page ? Effect.succeed(page) : probeMetro(url))),
+          Effect.filterOrElse(
+            (page): page is string => page !== null,
+            () => probeMetro(url),
+          ),
         ),
   );
 
@@ -1565,7 +1569,7 @@ export const makeWith = Effect.fn("PortDiscovery.make")(function* (options: {
   });
 });
 
-/** @public Service construction is part of the canonical Effect module API. */
+/** @public */
 export const make = makeWith({ minimumListenAgeMs: MINIMUM_LISTEN_AGE_MS });
 
 export const layer = Layer.effect(PortDiscovery, make);
