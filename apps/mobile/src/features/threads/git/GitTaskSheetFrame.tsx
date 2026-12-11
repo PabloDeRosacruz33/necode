@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AndroidSheetHeader } from "../../../components/ui/AndroidScreenHeader";
+import { AppBar } from "../../../components/ui/AppBar";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
@@ -31,11 +31,7 @@ export function GitTaskSheetFrame(props: {
         />
       ) : null}
       {Platform.OS === "android" ? (
-        <AndroidSheetHeader
-          title={props.title}
-          onBack={() => navigation.goBack()}
-          hideBottomBorder
-        />
+        <AppBar title={props.title} hideBottomBorder onClose={() => navigation.goBack()} />
       ) : null}
       <ScreenContent fitToContents>
         <ScrollView

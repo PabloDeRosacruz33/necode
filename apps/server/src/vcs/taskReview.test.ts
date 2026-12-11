@@ -33,6 +33,7 @@ const textGeneration = (
     generateBranchName: () => Effect.die("not used"),
     generateThreadTitle: () => Effect.die("not used"),
     generateReviewGuide: () => Effect.die("not used"),
+    generateTranscriptionPostProcessing: () => Effect.die("not used"),
   });
 
 const commitFile = (

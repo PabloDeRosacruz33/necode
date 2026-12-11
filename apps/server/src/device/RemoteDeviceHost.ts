@@ -22,8 +22,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ServerConfig from "../config.ts";
+import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
+import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { remoteDeviceScript } from "./sshDeviceScript.ts";
+
+const UNHEALTHY_PROBE_LIMIT = 3;
 
 const Probe = Schema.Struct({
   nodePath: Schema.String,
@@ -33,6 +37,7 @@ const Probe = Schema.Struct({
 const Started = Schema.Struct({
   ...Probe.fields,
   hubPort: Schema.Int,
+  hubToken: Schema.String,
   daemonPort: Schema.optionalKey(Schema.Int),
   token: Schema.optionalKey(Schema.String),
   entryPath: Schema.optionalKey(Schema.String),
@@ -64,6 +69,8 @@ export interface RemoteDeviceTransport {
     {
       readonly localPorts: ReadonlyArray<number>;
       readonly closed: Effect.Effect<void>;
+      /** Whether the link still holds the ports; omitted when `closed` is the only signal. */
+      readonly alive?: Effect.Effect<boolean>;
       /** Why the link may have failed, for error messages. */
       readonly diagnostics: () => string;
     },
@@ -71,6 +78,10 @@ export interface RemoteDeviceTransport {
   >;
   /** Shown when the host cannot be reached at all. */
   readonly unreachableReason: string;
+  /** Rewrites a failed probe into what the user can do about it (e.g. what ssh refused). */
+  readonly explainProbeFailure?: (
+    error: DeviceHost.DeviceHostError,
+  ) => Effect.Effect<never, DeviceHost.DeviceHostError>;
   /** The transport installs the tools itself before starting, so the host needs no npm. */
   readonly bringsTools?: boolean;
   /** Round trips are slow (a person's Mac on any network): wait longer for its endpoints. */
@@ -110,7 +121,12 @@ export const probe = Effect.fn("RemoteDeviceHost.probe")(function* (
   options: RemoteDeviceHostOptions,
   owner: string,
 ) {
-  const result = yield* bootstrap(options, owner, "probe");
+  const explain = options.transport.explainProbeFailure;
+  const result = yield* bootstrap(options, owner, "probe").pipe(
+    Effect.catchTags({
+      DeviceHostError: (error) => (explain ? explain(error) : Effect.fail(error)),
+    }),
+  );
   const value = yield* decodeProbe(result.stdout.trim()).pipe(
     Effect.mapError(
       (cause) =>
@@ -163,6 +179,21 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
     platforms: [],
   };
 
+  const platformAvailability: DeviceHost.DeviceHost["Service"]["platformAvailability"] = (
+    platform,
+  ) =>
+    probe(options, owner).pipe(
+      Effect.map((value) => {
+        summary = { ...summary, platforms: value.platforms };
+        return value.platforms.find((p) => p.platform === platform)!;
+      }),
+      Effect.orElseSucceed(() => ({
+        platform,
+        available: false,
+        reason: transport.unreachableReason,
+      })),
+    );
+
   const connectOnce = Effect.fn("RemoteDeviceHost.connectOnce")(function* (): Effect.fn.Return<
     DeviceHost.DeviceHostReady & { agentDevice?: DeviceHost.DeviceHostAgentReady["agentDevice"] },
     DeviceHost.DeviceHostError
@@ -197,9 +228,33 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
         ),
       );
     const [hubPort, daemonPort] = link.localPorts;
+    const forwardLost = () =>
+      new DeviceHost.DeviceHostError({
+        hostId: id,
+        step: "waiting for SSH forward",
+        cause: new Error(link.diagnostics() || "The link closed and released its forwarded ports."),
+      });
+    const hubOrigin = `http://127.0.0.1:${hubPort}`;
     const next = {
       nodePath: remote.nodePath,
-      hub: { origin: `http://127.0.0.1:${hubPort}` },
+      // The forward and the remote hub both require the hub's token.
+      hub: { origin: hubOrigin, token: remote.hubToken },
+      devices: makeDeviceHubOperations({
+        hostId: id,
+        origin: hubOrigin,
+        token: remote.hubToken,
+        http,
+        run: transport.run,
+        // Keep probing negative reports so tooling installed after connecting is still found.
+        platformAvailable: (platform) =>
+          Effect.suspend(() =>
+            summary.platforms.some((p) => p.platform === platform && p.available)
+              ? Effect.succeed(true)
+              : platformAvailability(platform).pipe(
+                  Effect.map((availability) => availability.available),
+                ),
+          ),
+      }),
       ...(daemonPort !== undefined && remote.token !== undefined && remote.entryPath !== undefined
         ? {
             agentDevice: {
@@ -227,13 +282,23 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
             step: "waiting for SSH forward",
             cause: new Error(link.diagnostics() || "Forwarded endpoint did not answer."),
           }),
-      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.raceFirst(link.closed.pipe(Effect.andThen(Effect.fail(forwardLost())))),
+      );
     }
+    // Once the link is gone, whoever binds its ports next would receive the tokens that
+    // onReady and later requests send.
+    if (link.alive && !(yield* link.alive)) return yield* forwardLost();
     if (next.agentDevice) yield* onReady({ ...next, agentDevice: next.agentDevice });
-    ready = next;
+    ready = next.agentDevice
+      ? { ...next, releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice) }
+      : next;
     yield* onStatus("ready");
-    // Reconnect also repairs helpers that died while the link itself stayed up.
+    // Reconnect also repairs helpers that died while the link itself stayed up. A loaded host
+    // can miss a probe or two while still working, so only consecutive misses count.
     const unhealthy = Effect.gen(function* () {
+      let misses = 0;
       while (true) {
         yield* Effect.sleep("10 seconds");
         const alive = yield* http.get(`${next.hub.origin}/readyz`).pipe(
@@ -248,7 +313,8 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
               Effect.orElseSucceed(() => false),
             )
           : true;
-        if (!alive || !daemonAlive) return;
+        misses = alive && daemonAlive ? 0 : misses + 1;
+        if (misses >= UNHEALTHY_PROBE_LIMIT) return;
       }
     });
     yield* Effect.gen(function* () {
@@ -277,13 +343,21 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
     return next;
   });
 
+  const closeConnection = Effect.suspend(() => {
+    const failedScope = connectionScope;
+    connectionScope = null;
+    ready = null;
+    return failedScope ? Scope.close(failedScope, Exit.void) : Effect.void;
+  });
+
   const connect = Effect.fn("RemoteDeviceHost.connect")(function* () {
     for (let attempt = 0; ; attempt++) {
-      const result = yield* connectOnce().pipe(Effect.result);
+      const result = yield* connectOnce().pipe(
+        Effect.onInterrupt(() => closeConnection),
+        Effect.result,
+      );
       if (result._tag === "Success") return result.success;
-      const failedScope = connectionScope;
-      connectionScope = null;
-      if (failedScope) yield* Scope.close(failedScope, Exit.void);
+      yield* closeConnection;
       // A forward can lose its reserved port to a competing bind; retry with fresh ports.
       if (
         attempt >= 2 ||
@@ -349,6 +423,7 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
   yield* Effect.addFinalizer(() => stop);
   return {
     id,
+    label: options.label,
     summary: Effect.sync(() => summary),
     inspect: probe(options, owner).pipe(
       Effect.tap((value) =>
@@ -384,17 +459,6 @@ export const make = Effect.fn("RemoteDeviceHost.make")(function* (
       ),
     stopAgent: changeAgent(false).pipe(Effect.asVoid, Effect.ignore),
     stop,
-    platformAvailability: (platform) =>
-      probe(options, owner).pipe(
-        Effect.map((value) => {
-          summary = { ...summary, platforms: value.platforms };
-          return value.platforms.find((p) => p.platform === platform)!;
-        }),
-        Effect.orElseSucceed(() => ({
-          platform,
-          available: false,
-          reason: transport.unreachableReason,
-        })),
-      ),
+    platformAvailability,
   } satisfies DeviceHost.DeviceHost["Service"];
 });

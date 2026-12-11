@@ -1,30 +1,74 @@
-/**
- * In-app Claude subscription sign-in for one instance.
- *
- * Runs `claude auth login` against the instance's config directory, shows the
- * CLI's manual authorization link, and types the code the user pastes back into
- * the CLI. Claude owns the token exchange and keychain storage. The manual link
- * returns a code instead of calling a localhost port, so it also works when the
- * client is on another device.
- *
- * @module provider/ClaudeAuth
- */
-import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
+import {
+  type ProviderAuthMethod,
+  type ProviderInstanceId,
+  ProviderSetupError,
+} from "@t3tools/contracts";
+import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+/**
+ * Sign-in runs the unmodified `claude auth login` and only passes the one-time code from claude.ai
+ * to its stdin. T3 Code never reads, stores, or sends Claude's credentials: success is the CLI's
+ * exit code plus `claude auth status`.
+ */
+const CLAUDE_AUTH_METHODS: ReadonlyArray<ProviderAuthMethod> = [
+  {
+    id: "claudeai",
+    name: "Claude subscription",
+    description: "Use a Claude Pro, Max, Team, or Enterprise plan.",
+    type: "agent",
+  },
+  {
+    id: "console",
+    name: "Anthropic Console",
+    description: "Use API usage billing from an Anthropic Console account.",
+    type: "agent",
+  },
+  {
+    id: "sso",
+    name: "Single sign-on",
+    description: "Use your organization's SSO.",
+    type: "agent",
+  },
+];
 
-const METHOD_ID = "claudeai";
+const STATUS_TIMEOUT = "30 seconds";
+const MAX_URL_LENGTH = 16_384;
 const MAX_CODE_LENGTH = 4_096;
+const SIGN_IN_HOSTS = /(?:^|\.)(?:claude\.ai|claude\.com|anthropic\.com)$/u;
+
+const AuthStatus = Schema.fromJsonString(Schema.Struct({ loggedIn: Schema.Boolean }));
+const decodeAuthStatus = Schema.decodeUnknownOption(AuthStatus);
+
+/** A sign-in page link the CLI printed or opened; anything else is ignored. */
+export function claudeSignInUrl(value: string): string | undefined {
+  const text = value.trim();
+  if (text.length > MAX_URL_LENGTH || /\s/u.test(text)) return undefined;
+  const url = URL.parse(text);
+  return url?.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    SIGN_IN_HOSTS.test(url.hostname)
+    ? text
+    : undefined;
+}
+
 const TRANSCRIPT_LIMIT = 16_384;
-const AUTHORIZE_URL = /https:\/\/\S+\/oauth\/authorize\?\S+/u;
 
 /** The CLI's own failure line, e.g. `Login failed: Request failed with status code 400`. */
 export function readClaudeLoginFailure(transcript: string): string | undefined {
@@ -35,146 +79,290 @@ export function readClaudeLoginFailure(transcript: string): string | undefined {
   return line ? line.slice(0, 300) : undefined;
 }
 
-export function readClaudeAuthorizeUrl(transcript: string): string | undefined {
-  return transcript.match(AUTHORIZE_URL)?.[0];
+function quoteShellArgument(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-export const makeClaudeAuth = Effect.fn("makeClaudeAuth")(function* (options: {
+export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
   readonly instanceId: ProviderInstanceId;
+  /** Instances that share one Claude config directory share one sign-in. */
+  readonly credentialKey: string;
   readonly binaryPath: string;
-  /** Environment of the instance, including its CLAUDE_CONFIG_DIR. */
+  /** The instance's Claude environment, including CLAUDE_CONFIG_DIR when it has its own home. */
   readonly environment: NodeJS.ProcessEnv;
-  /** The directory holding this login; instances with the same one share it. */
-  readonly configDir: string;
-  /** Runs before the CLI starts, e.g. to create the account directory. */
-  readonly prepare: Effect.Effect<void>;
+  /** Re-probes the provider after its sign-in changed. */
+  readonly onChanged: Effect.Effect<void>;
+  /** Runs before the CLI signs in, e.g. to create the account directory. */
+  readonly prepare?: Effect.Effect<void>;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const failure = (operation: string, detail: string) =>
-    new ProviderSetupError({ instanceId: options.instanceId, operation, detail });
-
-  const runClaude = Effect.fn("ClaudeAuth.runClaude")(function* (
-    args: ReadonlyArray<string>,
-    operation: string,
-  ) {
-    const environment = {
-      ...options.environment,
-      // Keep the CLI from opening a browser on the host; the client shows the link.
-      ...(platform === "win32" ? {} : { BROWSER: "/usr/bin/true" }),
-    };
-    const command = yield* resolveSpawnCommand(options.binaryPath, args, { env: environment });
-    return yield* spawner
-      .spawn(
-        ChildProcess.make(command.command, command.args, {
-          env: environment,
-          extendEnv: false,
-          shell: command.shell,
-        }),
-      )
-      .pipe(
-        Effect.mapError(() =>
-          failure(operation, "Could not start Claude. Check the binary path for this instance."),
-        ),
-      );
-  });
-
-  const authenticate = (_methodId: string, context: ProviderAuthFlow.ProviderAuthFlowContext) =>
-    Effect.gen(function* () {
-      yield* options.prepare;
-      const child = yield* runClaude(["auth", "login", "--claudeai"], "start");
-      let transcript = "";
-      const link = yield* Deferred.make<string>();
-      const readOutput = Stream.merge(child.stdout, child.stderr).pipe(
-        Stream.decodeText(),
-        Stream.runForEach((chunk) =>
-          Effect.gen(function* () {
-            transcript = (transcript + chunk).slice(-TRANSCRIPT_LIMIT);
-            const url = readClaudeAuthorizeUrl(transcript);
-            if (url) yield* Deferred.succeed(link, url);
-          }),
-        ),
-        Effect.ignore,
-      );
-      const outputDone = yield* Effect.forkScoped(readOutput);
-      const input = yield* Queue.unbounded<Uint8Array>();
-      yield* Stream.fromQueue(input).pipe(
-        Stream.run(child.stdin),
-        Effect.ignore,
-        Effect.forkScoped,
-      );
-
-      const exited = child.exitCode.pipe(
-        Effect.map(Number),
-        Effect.mapError(() => failure("start", "Claude sign-in stopped unexpectedly.")),
-      );
-      const url = yield* Deferred.await(link).pipe(
-        Effect.raceFirst(
-          exited.pipe(
-            Effect.flatMap(() =>
-              Effect.fail(
-                failure(
-                  "start",
-                  readClaudeLoginFailure(transcript) ??
-                    "Claude closed before showing a sign-in link.",
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      yield* context.setInteraction(
-        {
-          type: "browser",
-          id: context.flowId,
-          url,
-          requiresConsent: false,
-          acceptsCallback: true,
-        },
-        undefined,
-        (pasted) =>
-          Effect.gen(function* () {
-            const code = pasted.trim();
-            if (!code || code.length > MAX_CODE_LENGTH || /\s/u.test(code))
-              return yield* failure("complete", "Paste the full code from the Claude page.");
-            yield* context.verifying;
-            yield* Queue.offer(input, new TextEncoder().encode(`${code}\n`));
-          }),
-      );
-
-      const code = yield* exited;
-      yield* Fiber.join(outputDone);
-      if (code !== 0)
-        return yield* failure(
-          "complete",
-          readClaudeLoginFailure(transcript) ?? "Claude sign-in failed. Start again.",
-        );
+  const home = yield* HostProcess.HomeDirectory;
+  const failure = (operation: string, detail: string, cause?: unknown) =>
+    new ProviderSetupError({
+      instanceId: options.instanceId,
+      operation,
+      detail,
+      ...(cause === undefined ? {} : { cause }),
     });
 
-  const logout = Effect.gen(function* () {
-    const child = yield* runClaude(["auth", "logout"], "logout");
-    const code = yield* child.exitCode.pipe(
-      Effect.map(Number),
-      Effect.mapError(() => failure("logout", "Could not sign out of Claude. Try again.")),
+  const spawnClaude = Effect.fnUntraced(function* (
+    args: ReadonlyArray<string>,
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+  ) {
+    const command = yield* resolveSpawnCommand(options.binaryPath, args, { env });
+    return yield* spawner.spawn(
+      ChildProcess.make(command.command, command.args, {
+        env,
+        extendEnv: false,
+        shell: command.shell,
+        cwd,
+        // Closing the scope (cancel, timeout, shutdown) stops the CLI's whole process group.
+        forceKillAfter: "3 seconds",
+      }),
     );
-    if (code !== 0) return yield* failure("logout", "Could not sign out of Claude. Try again.");
-    return "Signed out of Claude.";
-  }).pipe(Effect.scoped);
+  });
 
-  return yield* ProviderAuthFlow.make({
-    instanceId: options.instanceId,
-    credentialBinding: { owner: "provider", key: `claude:${options.configDir}` },
-    methods: Effect.succeed([
+  /** Runs a short `claude auth` command to the end and returns its exit code and stdout. */
+  const runAuthCommand = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+    return yield* Effect.gen(function* () {
+      const child = yield* spawnClaude(args, options.environment, home);
+      const [stdout, , exitCode] = yield* Effect.all(
+        [
+          collectUint8StreamText({ stream: child.stdout, maxBytes: 64 * 1024 }),
+          Stream.runDrain(child.stderr),
+          child.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      return { exitCode: Number(exitCode), stdout: stdout.text };
+    }).pipe(Effect.scoped, Effect.timeoutOption(STATUS_TIMEOUT), Effect.map(Option.getOrUndefined));
+  });
+
+  const isSignedIn = runAuthCommand(["auth", "status", "--json"]).pipe(
+    Effect.map(
+      (result) =>
+        result !== undefined &&
+        result.exitCode === 0 &&
+        Option.exists(decodeAuthStatus(result.stdout), (status) => status.loggedIn),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
+  const authenticate = Effect.fn("ClaudeAuth.authenticate")(function* (
+    methodId: string,
+    context: ProviderAuthFlow.ProviderAuthFlowContext,
+  ) {
+    if (options.prepare) yield* options.prepare;
+    // "server": the client's browser runs on this machine, so the CLI's localhost callback works.
+    // Anything else gets claude.ai's code page, and the client pastes the code back.
+    const sameMachine = context.callbackMode === "server";
+    // A helper stands in for the browser and records the link the CLI wanted to open, so no
+    // browser ever opens on this machine. Windows has no portable helper, so it always gets the
+    // pasted-code flow; a CLI that ignores BROWSER=true there opens the browser as it did before.
+    const capturesBrowser = platform !== "win32";
+    const directory = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3-claude-login-" })
+      .pipe(
+        Effect.mapError((cause) =>
+          failure("start", "Could not prepare Claude Code sign-in.", cause),
+        ),
+      );
+    const capturedPath = path.join(directory, "url");
+    const env: NodeJS.ProcessEnv = { ...options.environment };
+    const openedUrl = yield* Deferred.make<string>();
+    // Cleared when the folder watch fails, so the flow uses the link the CLI prints.
+    let capturing = capturesBrowser;
+    if (capturesBrowser) {
+      const helper = path.join(directory, "browser");
+      const partial = path.join(directory, "url.partial");
+      yield* fileSystem
+        .writeFileString(
+          helper,
+          `#!/bin/sh\nprintf '%s\\n' "$1" > ${quoteShellArgument(partial)} && mv ${quoteShellArgument(partial)} ${quoteShellArgument(capturedPath)}\n`,
+          { mode: 0o700 },
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            failure("start", "Could not prepare Claude Code sign-in.", cause),
+          ),
+        );
+      env.BROWSER = helper;
+      const readCaptured = fileSystem.readFileString(capturedPath).pipe(
+        Effect.map((text) => claudeSignInUrl(text)),
+        Effect.orElseSucceed(() => undefined),
+        Effect.flatMap((url) =>
+          url === undefined ? Effect.void : Deferred.succeed(openedUrl, url).pipe(Effect.asVoid),
+        ),
+      );
+      const watching = yield* Deferred.make<void>();
+      const markWatching = () => Deferred.doneUnsafe(watching, Exit.void);
+      yield* fileSystem.watch(directory, { onReady: markWatching }).pipe(
+        Stream.runForEach(() => readCaptured),
+        Effect.catch(() =>
+          Effect.sync(() => {
+            capturing = false;
+          }),
+        ),
+        Effect.ensuring(Effect.sync(markWatching)),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(watching);
+    } else {
+      // The CLI reads BROWSER=true as "no browser" and only prints its link.
+      env.BROWSER = "true";
+    }
+
+    // Set once the CLI runs: it can save an account even when the flow is cancelled.
+    let changePending = false;
+    const reportChange = Effect.suspend(() => {
+      if (!changePending) return Effect.void;
+      changePending = false;
+      return options.onChanged;
+    });
+    // Added before the spawn, so closing the scope stops the CLI first.
+    yield* Effect.addFinalizer(() => reportChange);
+    const child = yield* spawnClaude(["auth", "login", `--${methodId}`], env, directory).pipe(
+      Effect.mapError((cause) => failure("start", "Could not start Claude Code sign-in.", cause)),
+    );
+    changePending = true;
+    const exited = yield* child.exitCode.pipe(
+      Effect.map(Number),
+      Effect.mapError((cause) =>
+        failure("start", "Claude Code sign-in stopped unexpectedly.", cause),
+      ),
+      Effect.forkScoped,
+    );
+    const stdin = yield* Queue.unbounded<string>();
+    yield* Stream.fromQueue(stdin).pipe(
+      Stream.encodeText,
+      Stream.run(child.stdin),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const printedUrl = yield* Deferred.make<string>();
+    // The CLI's output, kept to show its own failure line (never the pasted code).
+    let transcript = "";
+    let submittedCode: string | undefined;
+    const record = (text: string) =>
+      Effect.sync(() => {
+        transcript = (transcript + text).slice(-TRANSCRIPT_LIMIT);
+      });
+    const stdoutDone = yield* child.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach((line) => {
+        const url = line.trim().startsWith("https://") ? claudeSignInUrl(line) : undefined;
+        return record(`${line}\n`).pipe(
+          Effect.andThen(
+            url === undefined ? Effect.void : Deferred.succeed(printedUrl, url).pipe(Effect.asVoid),
+          ),
+        );
+      }),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const stderrDone = yield* child.stderr.pipe(
+      Stream.decodeText(),
+      Stream.runForEach(record),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const cliFailure = (fallback: string) =>
+      Effect.gen(function* () {
+        // Output can outlive the exit briefly; a stuck pipe only costs the detail.
+        yield* Effect.all([Fiber.join(stdoutDone), Fiber.join(stderrDone)]).pipe(
+          Effect.timeoutOption("2 seconds"),
+        );
+        const line = readClaudeLoginFailure(transcript);
+        return line === undefined || (submittedCode !== undefined && line.includes(submittedCode))
+          ? fallback
+          : line;
+      });
+
+    const stoppedEarly = Fiber.join(exited).pipe(
+      Effect.andThen(cliFailure("Claude Code stopped before it showed a sign-in link.")),
+      Effect.flatMap((detail) => Effect.fail(failure("start", detail))),
+    );
+    const useOpenedUrl = sameMachine && capturing;
+    const url = yield* Effect.raceFirst(
+      Deferred.await(useOpenedUrl ? openedUrl : printedUrl),
+      stoppedEarly,
+    );
+    let submitted = false;
+    yield* context.setInteraction(
       {
-        id: METHOD_ID,
-        name: "Sign in with Claude",
-        description: "Use a Claude Pro or Max subscription.",
-        type: "agent" as const,
+        type: "browser",
+        id: context.flowId,
+        url,
+        requiresConsent: false,
+        // The localhost link needs no code. claude.ai's code page shows one to paste back.
+        acceptsCallback: !useOpenedUrl,
       },
-    ]),
-    defaultMethodId: METHOD_ID,
+      undefined,
+      useOpenedUrl
+        ? undefined
+        : // Untraced, and never logged: the argument is the one-time code.
+          Effect.fnUntraced(function* (pasted: string) {
+            const code = pasted.trim();
+            if (submitted) {
+              return yield* failure(
+                "complete",
+                "A code was already sent. Start sign-in again to retry.",
+              );
+            }
+            if (code.length === 0 || code.length > MAX_CODE_LENGTH || /\s/u.test(code)) {
+              return yield* failure(
+                "complete",
+                "Paste the code that claude.ai shows, then try again.",
+              );
+            }
+            submitted = true;
+            submittedCode = code;
+            yield* Queue.offer(stdin, `${code}\n`);
+            yield* context.verifying;
+          }),
+    );
+
+    const exitCode = yield* Fiber.join(exited);
+    yield* context.verifying;
+    // The CLI may have changed the sign-in even when a check below fails.
+    yield* reportChange;
+    if (exitCode !== 0) {
+      return yield* failure(
+        "start",
+        yield* cliFailure("Claude Code could not finish sign-in. Start sign-in again."),
+      );
+    }
+    if (!(yield* isSignedIn)) {
+      return yield* failure(
+        "start",
+        "Claude Code did not report a signed-in account. Start sign-in again.",
+      );
+    }
+  });
+
+  const logout = Effect.gen(function* () {
+    const result = yield* runAuthCommand(["auth", "logout"]).pipe(
+      Effect.mapError((cause) => failure("logout", "Could not sign out of Claude Code.", cause)),
+    );
+    yield* options.onChanged;
+    if (result?.exitCode !== 0) {
+      return yield* failure("logout", "Could not sign out of Claude Code.");
+    }
+    return "Signed out of Claude Code.";
+  });
+
+  const controller: ProviderAuthController = yield* ProviderAuthFlow.make({
+    instanceId: options.instanceId,
+    credentialBinding: { owner: "provider", key: options.credentialKey },
+    methods: Effect.succeed(CLAUDE_AUTH_METHODS),
+    defaultMethodId: "claudeai",
     authenticate,
     logout,
   });
+  return controller;
 });

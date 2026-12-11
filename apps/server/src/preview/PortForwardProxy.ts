@@ -16,12 +16,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Socket from "effect/socket/Socket";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import {
-  failEnvironmentAuthInvalid,
-  failEnvironmentInternal,
-  failEnvironmentScopeRequired,
-} from "../auth/http.ts";
+import { authenticateMediaRequest } from "../auth/http.ts";
 
 export const PORT_FORWARD_ROUTE_PREFIX = "/api/port-forward";
 
@@ -44,27 +39,11 @@ const findLoopbackListener = (port: number) =>
     return null;
   });
 
-/** Ticket- or cookie-authenticated request with operate scope, as `/ws` upgrades are. */
-export const authenticateOperate = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
-  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-  const session = yield* serverAuth.authenticateWebSocketUpgrade(request).pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        if (EnvironmentAuth.isServerAuthCredentialError(error)) {
-          return yield* failEnvironmentAuthInvalid(
-            EnvironmentAuth.serverAuthCredentialReason(error),
-            EnvironmentAuth.serverAuthDpopFailureReason(error),
-          );
-        }
-        return yield* failEnvironmentInternal("internal_error", error);
-      }),
-    ),
-  );
-  if (!session.scopes.includes(AuthOrchestrationOperateScope)) {
-    return yield* failEnvironmentScopeRequired(AuthOrchestrationOperateScope);
-  }
-});
+/** Ticket- or cookie-authenticated request with operate scope. Clients mint `media` tickets for
+ * port forwards and device-host links, as the Device panel's streams do. */
+export const authenticateOperate = authenticateMediaRequest(AuthOrchestrationOperateScope).pipe(
+  Effect.asVoid,
+);
 
 const pump = (source: Socket.Socket, sink: Socket.Writer) =>
   Effect.gen(function* () {

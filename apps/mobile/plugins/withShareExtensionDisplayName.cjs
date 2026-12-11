@@ -1,8 +1,6 @@
 "use strict";
 
-// Brand the extension while leaving its initially-empty signing team intact: Expo uses that state
-// to select ios.appleTeamId and enable first-time profile provisioning. Expo runs same-type mods
-// in reverse registration order, so this executes after the extension exists.
+// Expo replaces the empty signing team with appleTeamId. Reverse-ordered mods run after extension creation.
 //
 // Necode also swaps in its own share controller (share-extension/ShareIntoViewController.swift),
 // which offers pinned threads as destinations, and declares the conversation intent that lets iOS

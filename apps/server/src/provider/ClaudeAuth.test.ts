@@ -1,85 +1,200 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, type ProviderAuthState } from "@t3tools/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import { type ProviderAuthState, ProviderInstanceId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { makeClaudeAuth, readClaudeLoginFailure } from "./ClaudeAuth.ts";
+import { claudeSignInUrl, makeClaudeAuth, readClaudeLoginFailure } from "./ClaudeAuth.ts";
 
-// Stands in for `claude auth login`: prints the manual link, reads the pasted
-// code, and accepts only `good#state`, like the real CLI's code exchange.
-const FAKE_CLAUDE = `#!/bin/sh
-if [ "$1 $2" = "auth logout" ]; then exit 0; fi
-echo "Opening browser to sign in…"
-echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=state"
-printf "Paste code here if prompted > "
-read code
-if [ "$code" = "good#state" ] && [ -n "$CLAUDE_CONFIG_DIR" ]; then
+const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const owner = "session-1";
+const PRINTED_URL = "https://claude.ai/oauth/authorize?abc123";
+const OPENED_URL =
+  "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A40123%2Fcallback&state=s";
+
+// Mirrors `claude auth` 2.1.337 over pipes: a link, a prompt, then the code on stdin.
+// In "browser" mode it opens $BROWSER and waits for the localhost callback, a FIFO here.
+const fakeClaude = (dir: string) => `#!/bin/sh
+dir='${dir}'
+case "$1 $2" in
+"auth login")
+  echo "$3" > "$dir/method"
+  echo $$ > "$dir/pid"
+  echo "Opening browser to sign in…"
+  if [ -n "$BROWSER" ] && [ "$BROWSER" != true ]; then "$BROWSER" '${OPENED_URL}'; fi
+  echo "If the browser didn't open, visit:"
+  echo '${PRINTED_URL}'
+  printf 'Paste code here if prompted > '
+  if [ -e "$dir/callback" ]; then
+    read -r done < "$dir/callback"
+  else
+    IFS= read -r code || { echo "Input ended before a code was pasted."; exit 1; }
+    printf '%s' "$code" > "$dir/received"
+    [ "$code" = good-code ] || { echo "Login failed: Request failed with status code 400"; exit 1; }
+  fi
+  touch "$dir/signed-in"
   echo "Login successful."
-  exit 0
-fi
-echo "Login failed: Request failed with status code 400"
-exit 1
+  ;;
+"auth status")
+  if [ -e "$dir/signed-in" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
+  echo '{"loggedIn":false,"authMethod":"none"}'; exit 1
+  ;;
+"auth logout") rm -f "$dir/signed-in" ;;
+esac
 `;
 
-const makeFakeClaude = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const dir = yield* fileSystem.makeTempDirectoryScoped();
-  const binaryPath = path.join(dir, "claude");
-  yield* fileSystem.writeFileString(binaryPath, FAKE_CLAUDE);
-  yield* fileSystem.chmod(binaryPath, 0o755);
-  return { dir, binaryPath };
+const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
+  options: { readonly statusSaysSignedOut?: boolean } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auth-" });
+  const binaryPath = `${dir}/claude`;
+  const script = fakeClaude(dir);
+  yield* fs.writeFileString(
+    binaryPath,
+    options.statusSaysSignedOut ? script.replace('touch "$dir/signed-in"', ":") : script,
+    { mode: 0o755 },
+  );
+  let changes = 0;
+  const controller = yield* makeClaudeAuth({
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    credentialKey: `claude:home:${dir}`,
+    binaryPath,
+    environment: { PATH: "/usr/bin:/bin", HOME: dir },
+    onChanged: Effect.sync(() => {
+      changes++;
+    }),
+  }).pipe(Effect.provideService(HostProcess.HomeDirectory, dir));
+  const waitFor = (predicate: (state: ProviderAuthState) => boolean) =>
+    controller
+      .subscribe(owner)
+      .pipe(Stream.filter(predicate), Stream.runHead, Effect.map(Option.getOrThrow));
+  const finished = waitFor(
+    (state) =>
+      state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled",
+  );
+  const waiting = waitFor((state) => state.phase === "waiting");
+  return { fs, dir, controller, waiting, finished, changes: () => changes };
 });
 
-const signIn = (code: string) =>
-  Effect.gen(function* () {
-    const { dir, binaryPath } = yield* makeFakeClaude;
-    const auth = yield* makeClaudeAuth({
-      instanceId: ProviderInstanceId.make("claude_personal"),
-      binaryPath,
-      environment: { CLAUDE_CONFIG_DIR: dir },
-      configDir: dir,
-      prepare: Effect.void,
-    });
-    const reach = (phases: ReadonlyArray<ProviderAuthState["phase"]>) =>
-      auth.subscribe("owner").pipe(
-        Stream.filter((state) => phases.includes(state.phase)),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
+// The fixtures are /bin/sh scripts.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code sign-in", () => {
+  it.live("passes the pasted code to the CLI and checks auth status", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, finished, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "console", undefined, "client");
+      const prompt = yield* waiting;
+      assert.deepInclude(prompt.interaction, {
+        type: "browser",
+        url: PRINTED_URL,
+        acceptsCallback: true,
+      });
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: " good-code " });
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual(yield* fs.readFileString(`${dir}/received`), "good-code");
+      assert.strictEqual((yield* fs.readFileString(`${dir}/method`)).trim(), "--console");
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("finishes through the localhost callback when the browser runs on this machine", () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const { fs, dir, controller, waiting, finished } = yield* makeHarness();
+      yield* spawner.exitCode(ChildProcess.make("mkfifo", [`${dir}/callback`]));
+      yield* controller.start(owner, Effect.void, undefined, undefined, "server");
+      const prompt = yield* waiting;
+      assert.deepInclude(prompt.interaction, { url: OPENED_URL, acceptsCallback: false });
+      // The browser follows the link and claude.ai redirects to the CLI's own listener.
+      yield* fs.writeFileString(`${dir}/callback`, "done\n");
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual((yield* fs.readFileString(`${dir}/method`)).trim(), "--claudeai");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("fails without echoing a rejected code", () =>
+    Effect.gen(function* () {
+      const { controller, waiting, finished, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      const malformed = yield* Effect.flip(
+        controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "secret code-123" }),
       );
-    yield* auth.start("owner");
-    const waiting = yield* reach(["waiting"]);
-    yield* auth.complete("owner", { flowId: waiting.flowId!, callbackUrl: code });
-    return { waiting, finished: yield* reach(["succeeded", "failed"]) };
+      assert.notInclude(malformed.detail, "secret");
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "secret-code-123" });
+      const done = yield* finished;
+      assert.strictEqual(done.phase, "failed");
+      // Claude's own failure line, not a generic one.
+      assert.strictEqual(done.message, "Login failed: Request failed with status code 400");
+      assert.notInclude(JSON.stringify(done), "secret-code-123");
+      // The CLI ran to the end, so the provider re-probes even though sign-in failed.
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("fails when the CLI exits 0 but auth status is signed out", () =>
+    Effect.gen(function* () {
+      const { controller, waiting, finished } = yield* makeHarness({ statusSaysSignedOut: true });
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "good-code" });
+      const done = yield* finished;
+      assert.strictEqual(done.phase, "failed");
+      assert.include(done.message, "did not report a signed-in account");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("cancel stops the CLI", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      const pid = Number((yield* fs.readFileString(`${dir}/pid`)).trim());
+      assert.strictEqual((yield* controller.cancel(owner, prompt.flowId!)).phase, "cancelled");
+      assert.throws(() => process.kill(pid, 0));
+      // The stopped CLI may have saved an account, so the provider re-probes.
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("logout runs the CLI's own logout", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, changes } = yield* makeHarness();
+      yield* fs.writeFileString(`${dir}/signed-in`, "");
+      const state = yield* controller.logout(Effect.void);
+      assert.strictEqual(state.message, "Signed out of Claude Code.");
+      assert.isFalse(yield* fs.exists(`${dir}/signed-in`));
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it("reads the failure line even after the paste prompt", () => {
+    assert.strictEqual(
+      readClaudeLoginFailure(
+        "visit: https://x\nPaste code here if prompted > Login failed: expired",
+      ),
+      "Login failed: expired",
+    );
+    assert.isUndefined(readClaudeLoginFailure("Opening browser to sign in…"));
   });
 
-it.effect("signs in by relaying Claude's link and the pasted code", () =>
-  Effect.gen(function* () {
-    const { waiting, finished } = yield* signIn("good#state");
-    assert.strictEqual(
-      waiting.authorizationUrl,
-      "https://claude.com/cai/oauth/authorize?code=true&state=state",
-    );
-    assert.strictEqual(finished.phase, "succeeded");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect("reports Claude's own failure when the code is rejected", () =>
-  Effect.gen(function* () {
-    const { finished } = yield* signIn("wrong#state");
-    assert.strictEqual(finished.phase, "failed");
-    assert.strictEqual(finished.message, "Login failed: Request failed with status code 400");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it("reads the failure line even after the paste prompt", () => {
-  assert.strictEqual(
-    readClaudeLoginFailure("visit: https://x\nPaste code here if prompted > Login failed: expired"),
-    "Login failed: expired",
-  );
-  assert.isUndefined(readClaudeLoginFailure("Opening browser to sign in…"));
+  it("accepts only Anthropic sign-in links", () => {
+    assert.strictEqual(claudeSignInUrl(PRINTED_URL), PRINTED_URL);
+    assert.strictEqual(claudeSignInUrl(OPENED_URL), OPENED_URL);
+    for (const url of [
+      "http://claude.ai/oauth/authorize",
+      "https://claude.ai.evil.test/oauth",
+      "https://user:pass@claude.ai/oauth",
+      "javascript:alert(1)",
+    ]) {
+      assert.isUndefined(claudeSignInUrl(url));
+    }
+  });
 });

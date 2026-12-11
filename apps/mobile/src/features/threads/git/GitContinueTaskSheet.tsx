@@ -77,6 +77,7 @@ export function GitContinueTaskSheet(
       }),
     );
     showGitActionResult({
+      threadRef: { environmentId: selectedThread.environmentId, threadId: selectedThread.id },
       type: "success",
       title: "Tarea nueva lista",
       description: `Este hilo sigue en ${result.value.branch}, con toda la conversación.`,

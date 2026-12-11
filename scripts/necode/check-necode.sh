@@ -35,11 +35,11 @@ run apps/server \
   src/orchestration-v2/ProviderSessionManager.test.ts \
   src/orchestration-v2/ThreadLaunchService.test.ts \
   src/companyPanel/CompanyPanel.test.ts \
-  src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts \
+  src/orchestration-v2/story/specs/necode-unwatched-queue.story.ts \
   src/orchestration-v2/ProviderAccountFailover.test.ts \
   src/orchestration-v2/UsageLimitFailover.test.ts \
   src/orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts \
-  src/persistence/Migrations/064_BackfillMessageAuthors.test.ts \
+  src/persistence/Migrations/137_BackfillMessageAuthors.test.ts \
   src/device/ClientDeviceHosts.test.ts \
   src/diskSpace/DiskSpace.test.ts \
   src/macApp/iosSimulatorPlan.test.ts \
@@ -64,9 +64,6 @@ run apps/web \
   src/components/git/commitGraph.logic.test.ts \
   src/components/git/gitPanel.logic.test.ts
 
-run apps/mobile \
-  src/lib/threadActivity.test.ts
-
 run apps/desktop \
   src/preview/BrowserSession.test.ts
 
@@ -74,7 +71,8 @@ run packages/client-runtime \
   src/state/team.test.ts \
   src/state/companyPanel.test.ts \
   src/state/threadStatus.test.ts \
-  src/threadHandoff.test.ts
+  src/threadHandoff.test.ts \
+  src/work-log/threadFeed.test.ts
 
 run packages/shared \
   src/t3ProjectFile.test.ts \

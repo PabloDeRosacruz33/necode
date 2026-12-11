@@ -13,11 +13,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAccountFailover from "./ProviderAccountFailover.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -78,7 +80,9 @@ it.effect("continues a limited thread on the other account of the same provider"
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getUsageLimitedRuns: () => Ref.get(limited),
             getLimitRecoveryCandidates: () => Effect.succeed([]),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
           }),
+          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             dispatch: (command) =>
               Ref.update(commands, (all) => [...all, command]).pipe(
@@ -89,6 +93,7 @@ it.effect("continues a limited thread on the other account of the same provider"
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            streamChanges: Stream.never,
           }),
         ),
       ),

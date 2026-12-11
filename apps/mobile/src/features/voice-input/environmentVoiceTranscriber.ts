@@ -57,11 +57,11 @@ export function createEnvironmentVoiceTranscriber(
           if (isVoiceTranscribeError(cause) && cause.reason === "not-configured" && local) {
             return local.transcribe(uri, options);
           }
-          throw new VoiceTranscriptionError(
-            "transcription-failed",
-            cause instanceof Error ? cause.message : "Could not transcribe the recording.",
-            { cause },
-          );
+          throw new VoiceTranscriptionError({
+            code: "transcription-failed",
+            message: cause instanceof Error ? cause.message : "Could not transcribe the recording.",
+            cause,
+          });
         },
       };
     },

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- A fake Mac service and the link socket are plain Node.
 import { assert, it } from "@effect/vitest";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import { serveMuxLink } from "@t3tools/shared/streamMux";
 import * as NodeNet from "node:net";
 import type { ClientDeviceHostRequest } from "@t3tools/contracts";
@@ -74,7 +74,7 @@ it.effect("a desktop app is a device host while connected and answers commands o
   }).pipe(Effect.provide(devices.layer));
 });
 
-const listen = <T extends NodeNet.Server | InstanceType<typeof NodeSocket.NodeWS.WebSocketServer>>(
+const listen = <T extends NodeNet.Server | InstanceType<typeof NodeWS.WebSocketServer>>(
   make: () => T,
   port: (server: T) => number,
 ) =>
@@ -94,8 +94,7 @@ it.effect("carries connections to the Mac's ports over the app's one link", () =
   return Effect.scoped(
     Effect.gen(function* () {
       const hosts = yield* ClientDeviceHosts.make;
-      const linkSockets =
-        yield* Queue.unbounded<InstanceType<typeof NodeSocket.NodeWS.WebSocket>>();
+      const linkSockets = yield* Queue.unbounded<InstanceType<typeof NodeWS.WebSocket>>();
       const replies = yield* Queue.unbounded<string>();
       // A service on the person's Mac, and the link route of this server.
       const mac = yield* listen(
@@ -104,7 +103,7 @@ it.effect("carries connections to the Mac's ports over the app's one link", () =
       );
       let linkId = "";
       const route = yield* listen(
-        () => new NodeSocket.NodeWS.WebSocketServer({ port: 0, host: "127.0.0.1" }),
+        () => new NodeWS.WebSocketServer({ port: 0, host: "127.0.0.1" }),
         (server) => (server.address() as NodeNet.AddressInfo).port,
       );
       route.server.on("connection", (ws) => Queue.offerUnsafe(linkSockets, ws));
@@ -124,9 +123,7 @@ it.effect("carries connections to the Mac's ports over the app's one link", () =
               if (request._tag !== "link") return;
               linkId = request.linkId;
               serveMuxLink(
-                new NodeSocket.NodeWS.WebSocket(
-                  `ws://127.0.0.1:${route.port}`,
-                ) as unknown as WebSocket,
+                new NodeWS.WebSocket(`ws://127.0.0.1:${route.port}`) as unknown as WebSocket,
                 (port) => NodeNet.createConnection({ host: "127.0.0.1", port }),
               );
             }),

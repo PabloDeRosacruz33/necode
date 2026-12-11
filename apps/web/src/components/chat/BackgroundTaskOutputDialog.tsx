@@ -3,7 +3,7 @@
  * refreshed while the dialog is open.
  */
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
 import { vcsEnvironment } from "~/state/vcs";
@@ -15,8 +15,43 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { InlineButton } from "../ui/button";
 
 const REFRESH_MS = 2000;
+
+/** Necode: background work whose output can be read while it runs (commands, not subagents). */
+export function hasBackgroundOutput(kind: string): boolean {
+  return kind === "command" || kind === "background_task" || kind === "monitor";
+}
+
+/** Necode: an inline button that opens what one background command is printing. */
+export function BackgroundTaskOutputButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly taskId: string;
+  readonly label: string;
+  readonly tone?: "default" | "muted";
+  readonly children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <InlineButton
+        tone={props.tone}
+        aria-label={`Ver la salida de ${props.label}`}
+        onClick={() => setOpen(true)}
+      >
+        {props.children}
+      </InlineButton>
+      <BackgroundTaskOutputDialog
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        task={open ? { taskId: props.taskId, label: props.label } : null}
+        onClose={() => setOpen(false)}
+      />
+    </>
+  );
+}
 
 export function BackgroundTaskOutputDialog({
   environmentId,

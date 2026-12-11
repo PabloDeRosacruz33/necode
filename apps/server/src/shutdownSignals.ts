@@ -1,7 +1,7 @@
 // @effect-diagnostics globalConsole:off -- Signal handling outside the Effect runtime.
 // @effect-diagnostics globalTimers:off -- The deadline must fire even when the runtime is stuck.
 /**
- * Which signals stop the server, installed by bin.ts right after `NodeRuntime.runMain` (which
+ * Which signals stop the server, installed by binMain.ts right after `NodeRuntime.runMain` (which
  * stops the program on SIGINT and SIGTERM):
  *
  * - Under the desktop app only SIGINT does, which is what the app sends. SIGTERM is what

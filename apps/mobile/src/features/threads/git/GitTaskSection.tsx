@@ -5,9 +5,12 @@ import {
 } from "@t3tools/client-runtime/task-flow";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
-import { Alert, Platform, View } from "react-native";
+import { Alert } from "react-native";
 
-import { AppText as Text } from "../../../components/ui/AppText";
+import { ListRow } from "../../../components/ui/ListRow";
+import { uuidv4 } from "../../../lib/uuid";
+import { selectWorkspaceDetail } from "../../layout/workspace/workspace-detail-selection";
+import { ListSection } from "../../../components/ui/ListSection";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
@@ -20,7 +23,6 @@ import {
   commandFailureMessage,
   useSelectedThreadIntegrationBranch,
 } from "./git-task-actions";
-import { SheetListRow } from "./gitSheetComponents";
 
 /**
  * The task actions of the web branch menu: start a task, carry this thread into a new one,
@@ -111,6 +113,7 @@ export function GitTaskSection(props: {
       .filter((line) => line !== null)
       .join("\n");
     showGitActionResult({
+      threadRef: thread,
       type: setupNotice?.failed ? "error" : "success",
       title:
         status === "up_to_date"
@@ -163,6 +166,7 @@ export function GitTaskSection(props: {
             });
             void gitActions.refreshSelectedThreadGitStatus({ quiet: true });
             showGitActionResult({
+              threadRef: thread,
               type: "success",
               title: `${sourceRef} fusionada en ${targetRef}`,
               description: pushed
@@ -192,29 +196,34 @@ export function GitTaskSection(props: {
   };
 
   const rows = [
-    <SheetListRow
+    <ListRow
       key="new"
       icon="folder.badge.plus"
-      title="Nueva tarea"
-      subtitle={`Rama y carpeta nuevas desde lo último de ${integrationBranch}`}
+      label="Nueva tarea"
+      description={`Rama y carpeta nuevas desde lo último de ${integrationBranch}`}
       disabled={props.busy}
       onPress={() =>
-        navigation.navigate("NewTaskSheet", {
-          screen: "NewTaskDraft",
-          params: {
-            environmentId: String(selectedThreadProject.environmentId),
-            projectId: String(selectedThreadProject.id),
-            taskFrom: integrationBranch,
-            title: "Nueva tarea",
-          },
-        })
+        navigation.dispatch(
+          selectWorkspaceDetail({
+            name: "Thread",
+            params: {
+              draft: {
+                requestId: uuidv4(),
+                environmentId: String(selectedThreadProject.environmentId),
+                projectId: String(selectedThreadProject.id),
+                taskFrom: integrationBranch,
+                title: "Nueva tarea",
+              },
+            },
+          }),
+        )
       }
     />,
-    <SheetListRow
+    <ListRow
       key="continue"
       icon="arrow.right.circle"
-      title="Seguir en una tarea nueva"
-      subtitle="Este hilo, con su conversación, en una rama nueva"
+      label="Seguir en una tarea nueva"
+      description="Este hilo, con su conversación, en una rama nueva"
       disabled={disabled}
       onPress={() =>
         navigation.navigate("GitContinueTask", {
@@ -224,29 +233,29 @@ export function GitTaskSection(props: {
       }
     />,
     selectedThread.latestRun ? (
-      <SheetListRow
+      <ListRow
         key="duplicate"
         icon="square.on.square"
-        title="Duplicar en un hilo paralelo"
-        subtitle="Una copia en su propia tarea, con este u otro agente"
+        label="Duplicar en un hilo paralelo"
+        description="Una copia en su propia tarea, con este u otro agente"
         disabled={props.busy}
         onPress={() => navigation.navigate("GitDuplicateThread", routeParams)}
       />
     ) : null,
-    <SheetListRow
+    <ListRow
       key="sync"
       icon="arrow.down.circle"
-      title={`Actualizar desde ${integrationBranch}`}
-      subtitle="Trae a esta rama lo que otros ya han fusionado"
+      label={`Actualizar desde ${integrationBranch}`}
+      description="Trae a esta rama lo que otros ya han fusionado"
       disabled={disabled}
       onPress={() => void syncWithIntegrationBranch()}
     />,
     props.currentBranch !== null && props.currentBranch !== integrationBranch ? (
-      <SheetListRow
+      <ListRow
         key="merge"
         icon="point.topleft.down.curvedto.point.bottomright.up"
-        title={`Fusionar en ${integrationBranch}`}
-        subtitle={
+        label={`Fusionar en ${integrationBranch}`}
+        description={
           selectedThreadWorktreePath === null
             ? "Cambia la carpeta del proyecto a la rama de integración"
             : "Revisa, comprueba y sube sin tocar ninguna otra carpeta"
@@ -257,19 +266,5 @@ export function GitTaskSection(props: {
     ) : null,
   ].filter((row) => row !== null);
 
-  return (
-    <View className="gap-2">
-      <Text className="px-1 text-xs font-t3-bold text-foreground-muted">Tarea</Text>
-      <View className="overflow-hidden bg-card android:rounded-[20px] ios:rounded-[22px] ios:border ios:border-border ios:px-4 ios:py-1">
-        {rows.map((row, index) => (
-          <View key={row.key}>
-            {index > 0 && Platform.OS !== "android" ? (
-              <View className="ml-12 h-px bg-border" />
-            ) : null}
-            {row}
-          </View>
-        ))}
-      </View>
-    </View>
-  );
+  return <ListSection title="Tarea">{rows}</ListSection>;
 }

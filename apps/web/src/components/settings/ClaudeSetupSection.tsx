@@ -6,7 +6,7 @@ import {
 import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -126,7 +126,7 @@ function ClaudeSignIn({
   async function copySignInLink() {
     if (!authorizationUrl) return;
     try {
-      await writeTextToClipboard(authorizationUrl, "Claude sign-in link");
+      await writeTextToClipboard(authorizationUrl, namedClipboardTarget("Claude sign-in link"));
       setCopiedFlowId(auth?.flowId ?? null);
     } catch {
       setError("Could not copy the sign-in link. Use Open sign-in page.");

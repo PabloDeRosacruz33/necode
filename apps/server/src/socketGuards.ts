@@ -2,7 +2,7 @@
 // @effect-diagnostics globalConsole:off -- Runs outside the Effect runtime, as the last word before a crash.
 /**
  * Keeps the server process alive through socket failures Node reports as crashes. Installed once
- * by bin.ts, before the server makes or accepts any connection.
+ * by binMain.ts, before the server makes or accepts any connection.
  *
  * - `setTypeOfService` becomes best effort everywhere, as Node already treats it on Windows.
  *   undici calls it before writing every HTTP/1 request; on macOS it fails with EINVAL when the

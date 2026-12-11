@@ -101,6 +101,7 @@ export function GitDuplicateThreadSheet(
       }),
     );
     showGitActionResult({
+      threadRef: { environmentId: selectedThread.environmentId, threadId: result.value.threadId },
       type: "success",
       title: "Hilo paralelo listo",
       description: result.value.forked
