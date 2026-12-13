@@ -9,7 +9,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MOBILE="$ROOT/apps/mobile"
-WORK="$(mktemp -d)"
+TMP_BASE="${TMPDIR:-/tmp}"
+[ -d /Volumes/NecoraDev/tmp ] && TMP_BASE="/Volumes/NecoraDev/tmp"
+WORK="$(mktemp -d "$TMP_BASE/necode-ios.XXXXXX")"
+trap 'rm -rf "$WORK" "$MOBILE/ios"' EXIT
 export PATH="$ROOT/node_modules/.bin:/opt/homebrew/opt/node@24/bin:$PATH" LANG=en_US.UTF-8
 
 set -a
@@ -24,6 +27,11 @@ BUILD_NUMBER="$(date -u +%Y%m%d%H%M)"
 echo "Building Necode iOS, build $BUILD_NUMBER"
 
 cd "$MOBILE"
+# Xcode 27.0 ships Swift 6.4 without the iOS 27.1 SwiftUI SDK (`axisBehavior`), so gate it on the
+# iOS 27.1 SwiftUI module version just like patches/@expo__ui@58.0.29.patch does.
+for toolbar in "$ROOT"/node_modules/.pnpm/expo-dev-launcher@*/node_modules/expo-dev-launcher/ios/SwiftUI/Navigation/DevLauncherToolbar.swift; do
+  [ -f "$toolbar" ] && sed -i '' 's/#if os(iOS) && compiler(>=6.4)/#if os(iOS) \&\& canImport(SwiftUI, _version: 8.0.85)/' "$toolbar"
+done
 APP_VARIANT=production EXPO_NO_GIT_STATUS=1 pnpm exec expo prebuild --clean --platform ios >/dev/null
 # Keep the generated native project and its Pods out of Dropbox sync.
 xattr -w com.dropbox.ignored 1 ios 2>/dev/null || true
