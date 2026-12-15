@@ -26,6 +26,7 @@ import {
   EnvironmentAuthCredentialFailureReason,
   type EnvironmentAuthCredentialFailureReason as EnvironmentAuthCredentialFailureReasonType,
   mcpClientScopes,
+  teamMemberIdFromSubject,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
@@ -1199,12 +1200,15 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
-              // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
+              // Plain pairing links and team invites renew; removing a member revokes its
+              // sessions. T3 Connect, CLI, desktop and peer sessions keep fixed lifetimes, so
+              // unlinking Connect or rotating a credential still cuts off.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                (grant.subject === PAIRING_LINK_SUBJECT ||
+                  (grant.subject.startsWith("member:") &&
+                    teamMemberIdFromSubject(grant.subject) !== null));
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }

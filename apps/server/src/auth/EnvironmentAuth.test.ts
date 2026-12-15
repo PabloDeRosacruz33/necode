@@ -377,6 +377,55 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("a team invite pairs a device that keeps renewing until it is revoked", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const admin = yield* serverAuth.issueSession({ label: "Owner" });
+        const key = makeDpopKey();
+        const invite = yield* serverAuth.createPairingLink({
+          label: "Invited Mac",
+          scopes: ["orchestration:read"],
+          subject: "member:4f1c2a9e-invited",
+        });
+        const paired = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          invite.credential,
+          undefined,
+          requestMetadata,
+          { proofKeyThumbprint: key.thumbprint },
+        );
+        const { sessionId, subject } = yield* sessions.verify(paired.access_token);
+        expect(subject).toBe("member:4f1c2a9e-invited");
+
+        // Before the fix the invited device's session died an hour after pairing.
+        yield* TestClock.adjust("2 hours");
+        const renewed = yield* serverAuth.renewAccessToken(
+          paired.access_token,
+          key.thumbprint,
+          Effect.void,
+        );
+        expect((yield* sessions.verify(renewed.access_token)).sessionId).toBe(sessionId);
+        yield* TestClock.adjust("20 days");
+        const later = yield* serverAuth.renewAccessToken(
+          renewed.access_token,
+          key.thumbprint,
+          Effect.void,
+        );
+        expect((yield* sessions.verify(later.access_token)).sessionId).toBe(sessionId);
+
+        // Removing the member revokes its sessions, so renewal stops at once.
+        expect(yield* serverAuth.revokeClientSession(admin.sessionId, sessionId)).toBe(true);
+        expect(
+          yield* serverAuth
+            .renewAccessToken(later.access_token, key.thumbprint, Effect.void)
+            .pipe(Effect.flip),
+        ).toMatchObject({
+          _tag: "ServerAuthInvalidCredentialError",
+          credentialFailureReason: "session_revoked",
+        });
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
     it.effect("a pairing code bound to a device key pairs only that device, renewably", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
