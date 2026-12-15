@@ -1,10 +1,7 @@
 /**
- * Necode: when a provider account (a provider instance, e.g. one of the team's Claude plans) hits
- * its usage limit, work moves to another account of the same provider that serves the same model
- * and still has room, so conversations keep going without anyone switching accounts by hand.
- *
- * An account counts as limited while a run on it failed with a usage limit that has not reset, or
- * while one of its usage windows reports 100% until a future reset.
+ * Necode: work sent to an account (provider instance) at its usage limit moves to another account
+ * of the same provider that serves the model and has room. Limited means a run hit a limit that
+ * has not reset, or a window that applies to the model is at 100%; a full Fable window spares Opus.
  */
 import type { ModelSelection, ProjectId, ServerProvider } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -13,16 +10,21 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
+const windowsFor = (provider: ServerProvider, model: string) =>
+  (provider.usageLimits?.windows ?? []).filter((window) => windowLimitsModel(window, model));
+
 export function providerLimitedUntil(
   provider: ServerProvider,
+  model: string,
   reportedResets: ReadonlyMap<string, number>,
   nowMs: number,
 ): number | null {
   const resets = [reportedResets.get(provider.instanceId) ?? 0];
-  for (const window of provider.usageLimits?.windows ?? []) {
+  for (const window of windowsFor(provider, model)) {
     if (window.usedPercent >= 100 && window.resetsAt !== undefined) {
       resets.push(Date.parse(window.resetsAt));
     }
@@ -31,9 +33,9 @@ export function providerLimitedUntil(
   return until > nowMs ? until : null;
 }
 
-/** Highest share used across the account's windows; accounts that report none count as empty. */
-const usedPercent = (provider: ServerProvider) =>
-  Math.max(0, ...(provider.usageLimits?.windows ?? []).map((window) => window.usedPercent));
+/** Highest share used across the windows that apply to `model`; none reported counts as empty. */
+const usedPercent = (provider: ServerProvider, model: string) =>
+  Math.max(0, ...windowsFor(provider, model).map((window) => window.usedPercent));
 
 /**
  * The account `selection` should move to, or null when its own account is not limited or no
@@ -51,7 +53,7 @@ export function pickFailoverProvider(input: {
   );
   if (
     source === undefined ||
-    providerLimitedUntil(source, input.reportedResets, input.nowMs) === null
+    providerLimitedUntil(source, input.selection.model, input.reportedResets, input.nowMs) === null
   ) {
     return null;
   }
@@ -65,10 +67,15 @@ export function pickFailoverProvider(input: {
       provider.status !== "disabled" &&
       provider.auth.status !== "unauthenticated" &&
       provider.models.some((model) => model.slug === input.selection.model) &&
-      providerLimitedUntil(provider, input.reportedResets, input.nowMs) === null &&
+      providerLimitedUntil(provider, input.selection.model, input.reportedResets, input.nowMs) ===
+        null &&
       input.enabledForProject(provider),
   );
-  return candidates.toSorted((left, right) => usedPercent(left) - usedPercent(right))[0] ?? null;
+  const model = input.selection.model;
+  return (
+    candidates.toSorted((left, right) => usedPercent(left, model) - usedPercent(right, model))[0] ??
+    null
+  );
 }
 
 export interface FailoverRoute {
@@ -102,7 +109,7 @@ export const layer = Layer.effect(
     const reportedResets = yield* Ref.make(new Map<string, number>());
 
     return ProviderAccountFailover.of({
-      reportLimit: (instanceId, resetAt) =>
+      reportLimit: Effect.fn("ProviderAccountFailover.reportLimit")((instanceId, resetAt) =>
         Ref.update(reportedResets, (current) => {
           const resetMs = Date.parse(resetAt);
           if (!Number.isFinite(resetMs) || resetMs <= (current.get(instanceId) ?? 0)) {
@@ -110,8 +117,9 @@ export const layer = Layer.effect(
           }
           return new Map(current).set(instanceId, resetMs);
         }),
-      route: ({ selection, projectId }) =>
-        Effect.gen(function* () {
+      ),
+      route: Effect.fn("ProviderAccountFailover.route")(
+        function* ({ selection, projectId }) {
           if (providerRegistry._tag === "None") return null;
           const providers = yield* providerRegistry.value.getProviders;
           const settings = yield* serverSettings.getSettings;
@@ -129,10 +137,10 @@ export const layer = Layer.effect(
           const from = providers.find((provider) => provider.instanceId === selection.instanceId);
           if (to === null || from === undefined) return null;
           return { selection: { ...selection, instanceId: to.instanceId }, from, to };
-        }).pipe(
-          // Routing is a best effort: if settings cannot be read, work stays where it was sent.
-          Effect.catchCause(() => Effect.succeed(null)),
-        ),
+        },
+        // Routing is a best effort: if settings cannot be read, work stays where it was sent.
+        Effect.catchCause(() => Effect.succeed(null)),
+      ),
     });
   }),
 );

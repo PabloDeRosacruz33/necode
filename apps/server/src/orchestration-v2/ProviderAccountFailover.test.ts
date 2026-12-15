@@ -57,12 +57,38 @@ const pick = (
 
 describe("providerLimitedUntil", () => {
   it("counts a reported limit or a full window until it resets", () => {
-    expect(providerLimitedUntil(claude("a"), new Map([["a", Date.parse(LATER)]]), NOW)).toBe(
+    const opus = "claude-opus-5-5";
+    expect(providerLimitedUntil(claude("a"), opus, new Map([["a", Date.parse(LATER)]]), NOW)).toBe(
       Date.parse(LATER),
     );
-    expect(providerLimitedUntil(claude("a", {}, 100), new Map(), NOW)).toBe(Date.parse(LATER));
-    expect(providerLimitedUntil(claude("a", {}, 99), new Map(), NOW)).toBeNull();
-    expect(providerLimitedUntil(claude("a"), new Map([["a", NOW - 1]]), NOW)).toBeNull();
+    expect(providerLimitedUntil(claude("a", {}, 100), opus, new Map(), NOW)).toBe(
+      Date.parse(LATER),
+    );
+    expect(providerLimitedUntil(claude("a", {}, 99), opus, new Map(), NOW)).toBeNull();
+    expect(providerLimitedUntil(claude("a"), opus, new Map([["a", NOW - 1]]), NOW)).toBeNull();
+  });
+
+  it("only counts a full model-scoped window against that model", () => {
+    const fableSpent = claude("claudeAgent", {
+      usageLimits: {
+        checkedAt: "2026-10-30T11:59:00.000Z",
+        windows: [
+          { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 78, resetsAt: LATER },
+          {
+            id: "seven_day_fable",
+            kind: "weekly",
+            label: "Weekly · Fable",
+            usedPercent: 100,
+            resetsAt: LATER,
+          },
+        ],
+      },
+    });
+    expect(providerLimitedUntil(fableSpent, "claude-opus-5-5", new Map(), NOW)).toBeNull();
+    expect(providerLimitedUntil(fableSpent, "claude-fable-5-2", new Map(), NOW)).toBe(
+      Date.parse(LATER),
+    );
+    expect(pick([fableSpent, claude("claudeAgent_b")], new Map())).toBeNull();
   });
 });
 
