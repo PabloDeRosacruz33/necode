@@ -37,6 +37,7 @@ run apps/server \
   src/companyPanel/CompanyPanel.test.ts \
   src/orchestration-v2/story/specs/necode-unwatched-queue.story.ts \
   src/orchestration-v2/ProviderAccountFailover.test.ts \
+  src/orchestration-v2/story/specs/necode-account-failover.story.ts \
   src/orchestration-v2/UsageLimitFailover.test.ts \
   src/orchestration-v2/legacy/LegacyV1ThreadImporter.test.ts \
   src/persistence/Migrations/137_BackfillMessageAuthors.test.ts \

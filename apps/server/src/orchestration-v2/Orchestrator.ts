@@ -8413,6 +8413,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
       : null;
     let modelSelection = failoverRoute?.selection ?? requestedModelSelection;
+    // Necode: a rerouted message says so in the thread; the selector still shows the account asked for.
+    const accountFailoverNotice = (
+      runId: RunId,
+      userItem: OrchestrationV2TurnItem,
+      ordinal: number,
+    ): OrchestrationV2TurnItem | null =>
+      failoverRoute === null || modelSelection.instanceId !== failoverRoute.to.instanceId
+        ? null
+        : {
+            id: idAllocator.derive.runSignalTurnItem({ runId, signal: "account-failover" }),
+            threadId: userItem.threadId,
+            runId,
+            nodeId: userItem.nodeId,
+            providerThreadId: userItem.providerThreadId ?? null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal,
+            status: "completed",
+            title: "Cuenta cambiada",
+            startedAt: userItem.updatedAt,
+            completedAt: userItem.updatedAt,
+            updatedAt: userItem.updatedAt,
+            type: "system_notice",
+            level: "warning",
+            message: `«${ProviderAccountFailover.providerLabel(failoverRoute.from)}» está al límite de uso, así que este mensaje va con «${ProviderAccountFailover.providerLabel(failoverRoute.to)}».`,
+          };
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -9334,6 +9361,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: now,
           },
         });
+        const failoverNotice = accountFailoverNotice(
+          runId,
+          {
+            ...existingItem,
+            nodeId: rootNodeId,
+            providerThreadId: queuedProviderThread.id,
+            updatedAt: now,
+          },
+          existingItem.ordinal + 1,
+        );
+        if (failoverNotice !== null) {
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: failoverNotice,
+          });
+        }
       }
       if (queuedRunStop !== undefined) {
         return yield* stopRunForQueuedCommand({
@@ -9822,6 +9870,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerInstanceId: modelSelection.instanceId,
           occurredAt: now,
           payload: preparationTurnItem,
+        });
+      }
+      const failoverNotice = accountFailoverNotice(
+        runId,
+        turnItem,
+        turnItem.ordinal + (preparationTurnItem === null ? 1 : 2),
+      );
+      if (failoverNotice !== null) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: failoverNotice,
         });
       }
       for (const session of sessionsToDetach) {
@@ -10882,6 +10946,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* notificationTasks(command.threadId, message, projection.subagents),
       ),
     });
+    const failoverNotice = accountFailoverNotice(runId, turnItem, turnItem.ordinal + 1);
+    if (failoverNotice !== null) {
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: failoverNotice,
+      });
+    }
     const forkResolution = nativeForkResolution ?? portableForkResolution;
     if (pendingForkTransfer !== undefined && forkResolution !== null) {
       yield* emitEvent({
@@ -18732,8 +18808,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    * enters now instead of waiting for the turn to end. Stops at the first one that cannot, to keep
    * order.
    */
-  function steerQueuedIntoActiveRun(threadId: ThreadId) {
-    return Effect.gen(function* () {
+  const steerQueuedIntoActiveRun = Effect.fn("OrchestratorV2.steerQueuedIntoActiveRun")(
+    function* (threadId: ThreadId) {
       for (;;) {
         const projection = yield* readCommandProjection(threadId);
         const next = queuedRunsInDeliveryOrder(projection)[0];
@@ -18753,16 +18829,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetRunId: mode.targetRunId,
         });
       }
-    }).pipe(
-      // It stays queued in its place and goes in when this turn ends.
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to steer a queued message into the active run", {
-          threadId,
-          cause,
-        }),
+    },
+    // It stays queued in its place and goes in when this turn ends.
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to steer a queued message into the active run", {
+            threadId,
+            cause,
+          }),
+        ),
       ),
-    );
-  }
+  );
 
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
