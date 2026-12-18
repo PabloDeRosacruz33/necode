@@ -316,7 +316,7 @@ export function LinkEnvironmentDialog({
   const [pasted, setPasted] = useState({ key: "", code: "" });
   // The target the user chose to paste a code for while this app could not create one.
   const [manualFor, setManualFor] = useState<string | null>(null);
-  const [access, setAccess] = useState<AuthMcpClientAccess>("approval-required");
+  const [access, setAccess] = useState<AuthMcpClientAccess>("full-access");
   const [busy, setBusy] = useState(false);
   // Machines whose minting already failed, so the dialog asks for a code instead.
   const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
@@ -412,7 +412,7 @@ export function LinkEnvironmentDialog({
       setAddress(prefill?.address ?? "");
       setPasted({ key: "", code: "" });
       setManualFor(null);
-      setAccess("approval-required");
+      setAccess("full-access");
       setMintFailed(new Set());
       setThroughFailed(new Set());
       setAlsoLinkBack(false);

@@ -14712,10 +14712,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : undefined;
           const grantKey = `${request.serverName}\u0000${request.message}`;
           // T3 Code asks only when a person has to answer, so its own request is never answered
-          // from an earlier answer and offers none to remember.
+          // from an earlier answer and offers none to remember. Necode: like Codex, a Full access
+          // turn answers another server's confirmation (Higgsfield, Supabase) without a card.
           if (
             ownRequest === undefined &&
-            (yield* Ref.get(mcpElicitationSessionGrants)).has(grantKey)
+            (context.input.runtimePolicy.runtimeMode === "full-access" ||
+              (yield* Ref.get(mcpElicitationSessionGrants)).has(grantKey))
           ) {
             return acceptance;
           }

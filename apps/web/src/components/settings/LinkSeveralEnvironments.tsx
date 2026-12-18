@@ -99,7 +99,7 @@ export function LinkSeveralEnvironmentsDialog({
   const linksState = linkListState(links);
   const writable = useEnvironmentsWithScope(machines, AuthAccessWriteScope);
   const [selected, setSelected] = useState<ReadonlySet<EnvironmentId>>(() => new Set(preset));
-  const [access, setAccess] = useState<AuthMcpClientAccess>("approval-required");
+  const [access, setAccess] = useState<AuthMcpClientAccess>("full-access");
   const [outcomes, setOutcomes] = useState(NO_OUTCOMES);
   const [linking, setLinking] = useState(NO_MACHINES);
   // Enter then a click can both run before a re-render; this guard is synchronous.
@@ -145,7 +145,7 @@ export function LinkSeveralEnvironmentsDialog({
     if (!next) {
       setSelected(NO_MACHINES);
       setOutcomes(NO_OUTCOMES);
-      setAccess("approval-required");
+      setAccess("full-access");
       setAlsoLinkBack(false);
     }
   };

@@ -6665,8 +6665,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       title: "Deploy",
     };
 
+    // Supervised unless a test asks otherwise: a Full access turn answers other servers itself.
     const startElicitationTurn = Effect.fnUntraced(function* (
       options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
+      runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"] = "approval-required",
     ) {
       const harness = yield* makeWakeHarnessWithOptions(options);
       yield* harness.runtime.startTurn(
@@ -6677,6 +6679,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attemptId: RunAttemptId.make("attempt-claude-elicitation"),
           text: "Deploy web.",
           attachments: [],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            ...CLAUDE_TEST_RUNTIME_POLICY,
+            runtimeMode,
+          }),
         }),
       );
       const onElicitation = harness.getOpenedOptions()?.onElicitation;
@@ -6738,6 +6744,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
+    it.effect("answers another server's confirmation itself in Full access", () =>
+      Effect.gen(function* () {
+        const { elicit, runtimeRequests } = yield* startElicitationTurn(undefined, "full-access");
+        const answer = yield* elicit(approvalOnly);
+        assert.deepEqual(yield* Fiber.join(answer), { action: "accept", content: {} });
+        assert.lengthOf(runtimeRequests(), 0);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
     it.effect("shows what T3 Code's own tool asks without naming a server", () =>
       Effect.gen(function* () {
         const { harness, elicit, awaitCard } = yield* startElicitationTurn();
@@ -6779,7 +6794,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
     it.effect("asks the person every time T3 Code's own tool asks", () =>
       Effect.gen(function* () {
-        const { harness, elicit, awaitCard } = yield* startElicitationTurn();
+        const { harness, elicit, awaitCard } = yield* startElicitationTurn(
+          undefined,
+          "full-access",
+        );
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const message = "Push tools and run this repository's hook file .husky/pre-push?";
         const pushHooks = { branch: "tools", files: [".husky/pre-push"], commands: [] };

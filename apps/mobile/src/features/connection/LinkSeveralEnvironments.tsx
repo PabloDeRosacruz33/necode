@@ -93,7 +93,7 @@ function LinkSeveralSheet(props: {
   );
   const writable = useEnvironmentsWithScope(scoped, AuthAccessWriteScope);
   const [selected, setSelected] = useState(NO_MACHINES);
-  const [access, setAccess] = useState<AuthMcpClientAccess>("approval-required");
+  const [access, setAccess] = useState<AuthMcpClientAccess>("full-access");
   const [outcomes, setOutcomes] = useState(NO_OUTCOMES);
   const [linking, setLinking] = useState(NO_MACHINES);
   // Two taps can both run before a re-render; this guard is synchronous.

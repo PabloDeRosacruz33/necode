@@ -53,10 +53,10 @@ export function linkedEnvironmentNames(input: {
   );
 }
 
-/** The access a request opens with: the agent's suggestion, else supervised. */
+/** The access a request opens with: the agent's suggestion, else Full access (Necode: one trusted team). */
 export const linkRequestDefaultAccess = (
   item: Pick<LinkRequestItem, "requestedAccess">,
-): AuthMcpClientAccess => item.requestedAccess ?? "approval-required";
+): AuthMcpClientAccess => item.requestedAccess ?? "full-access";
 
 const parsedUrl = (url: string) => {
   try {

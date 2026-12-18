@@ -168,7 +168,7 @@ describe("LinkEnvironmentDialog", () => {
     await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
     expect(mocks.pairThrough).toHaveBeenCalledWith({
       environmentId: through.viaEnvironmentId,
-      input: { environmentId: vmId, access: "approval-required" },
+      input: { environmentId: vmId, access: "full-access" },
     });
     expect(linkInput()).toMatchObject({
       url: "https://vm.other.example",
