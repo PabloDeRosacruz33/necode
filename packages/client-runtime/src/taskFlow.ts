@@ -119,39 +119,14 @@ export function buildTaskMergeMessage(input: {
   });
 }
 
-/**
- * Composer text for the task's agent once others' work is in the task: run the automatic
- * checks and explain, step by step and without jargon, how to try each item by hand.
- */
-export function buildTestMissionPrompt(input: {
+/** Composer text that hands the merge of a task into its integration branch to the agent. */
+export function buildMergeTaskPrompt(input: {
   readonly branch: string;
   readonly targetRef: string;
-  readonly review: VcsMergeTaskReviewResult;
 }): string {
-  const { review } = input;
-  const incoming = review.incoming.map((entry) =>
-    [`- ${entry.author}: ${entry.title}`, ...entry.summary.map((line) => `  - ${line}`)].join("\n"),
-  );
-  return [
-    `Esta tarea (${input.branch}) ya tiene juntado lo último de ${input.targetRef}. Antes de fusionar, tengo que probar a mano en la app de esta tarea que todo funciona junto.`,
-    "",
-    `Lo que subieron otros a ${input.targetRef} mientras trabajábamos:`,
-    ...incoming,
-    "",
-    `Lo que hace esta tarea: ${review.own.title}`,
-    ...review.own.summary.map((line) => `- ${line}`),
-    "",
-    "Lista que tengo que probar:",
-    ...buildReviewChecklist(review).map(
-      (item) => `- ${item.text}${item.author ? ` (de ${item.author})` : ""}`,
-    ),
-    "",
-    "1. Ejecuta las comprobaciones automáticas que correspondan y arregla lo que falle.",
-    "2. Revisa que lo nuevo de los demás y lo de esta tarea encajan, sobre todo donde tocan lo mismo, y arregla lo que no.",
-    "3. Explícame en español sencillo, sin tecnicismos, cómo probar a mano cada punto de la lista: qué abro, qué hago y qué debería ver.",
-    `4. No fusiones ni subas nada: lo haré yo desde «Fusionar en ${input.targetRef}» cuando lo haya probado.`,
-  ].join("\n");
+  return `Fusiona esta rama (${input.branch}) en ${input.targetRef}.`;
 }
+
 /**
  * The toast line after bringing work into a task whose lockfiles changed, so its setup script
  * ran again. Null when nothing had to be reinstalled.

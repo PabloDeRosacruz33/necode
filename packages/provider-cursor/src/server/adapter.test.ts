@@ -1101,22 +1101,25 @@ describe("CursorAdapterV2", () => {
           (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
         ).length;
         const sent = sentMessages.at(-1)!;
+        assert.notInclude(sent, "## T3 Code orchestration");
+        assert.notInclude(sent, "### Visuals and preview");
+        assert.notInclude(sent, "## T3 Code browser");
+        assert.notInclude(sent, "<merge_protocol>");
+        assert.notInclude(sent, "<pull_request_linking>");
         return {
-          orchestration: sent.includes("## T3 Code orchestration"),
+          backgroundWait: sent.includes("t3_background_wait"),
           devices: sent.includes("## T3 Code devices"),
-          browser: sent.includes("## T3 Code browser"),
           runtime: sent.includes("<runtime_info>"),
         };
       });
-      const told = (orchestration: boolean, devices: boolean, runtime: boolean) => ({
-        orchestration,
+      const told = (backgroundWait: boolean, devices: boolean, runtime: boolean) => ({
+        backgroundWait,
         devices,
-        browser: devices,
         runtime,
       });
 
       yield* setDeviceAccess(true);
-      assert.deepEqual(yield* send(), told(false, true, true));
+      assert.deepEqual(yield* send(), told(true, true, true));
       assert.deepEqual(yield* send(), told(false, false, false));
       yield* send(true);
       assert.deepEqual(

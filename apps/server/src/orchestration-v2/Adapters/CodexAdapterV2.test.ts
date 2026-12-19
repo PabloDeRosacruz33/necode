@@ -4041,9 +4041,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         hasT3Mcp: true,
         cyberAccess: { defaultProgram: "daybreakBlue" },
       });
-      assert.include(
-        params.additionalContext?.t3_code_orchestration_01?.value ?? "",
-        "delegate_task",
+      assert.include(params.additionalContext?.t3_code_runtime?.value ?? "", "<runtime_info>");
+      assert.isUndefined(params.additionalContext?.t3_code_orchestration_01);
+      assert.notInclude(params.additionalContext?.t3_code_runtime?.value ?? "", "<merge_protocol>");
+      assert.notInclude(
+        params.additionalContext?.t3_code_runtime?.value ?? "",
+        "<pull_request_linking>",
       );
       const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
       const transcript = makeCodexReplayTranscript({

@@ -2,13 +2,11 @@ import type { ProviderDriverKind, ProviderReplayTranscript } from "@t3tools/cont
 
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
-// Necode: our runtime notes say "Necode" and carry the merge protocol (418c1614b7, 58be5645a3).
+// Necode: our runtime notes say "Necode" and carry no process rules such as PR linking.
 // Upstream's recordings carry T3 Code's notes, so they are read as the ones Necode sends.
 const RECORDED_UPSTREAM_NOTES = "<runtime_info>In case you're asked: you are running in T3 Code";
-const NECODE_NOTES_TAIL = (() => {
-  const notes = buildRuntimeInstructions({ harness: "", pullRequestLinking: false });
-  return notes.slice(notes.indexOf("</runtime_info>"));
-})();
+const RECORDED_PULL_REQUEST_LINKING =
+  /\n\n<pull_request_linking>\n[\s\S]*?\n<\/pull_request_linking>/u;
 
 const withNecodeNotes = (value: unknown): unknown => {
   if (typeof value === "string")
@@ -16,7 +14,7 @@ const withNecodeNotes = (value: unknown): unknown => {
       ? value
           .replace("running in T3 Code through", "running in Necode through")
           .replace("in T3 Code's files viewer", "in Necode's files viewer")
-          .replace("</runtime_info>", NECODE_NOTES_TAIL)
+          .replace(RECORDED_PULL_REQUEST_LINKING, "")
       : value;
   if (Array.isArray(value)) return value.map(withNecodeNotes);
   if (typeof value === "object" && value !== null)

@@ -1,17 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  formatTaskMergeMessage,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import { formatTaskMergeMessage } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { parseIncomingLog, readTaskReview } from "./taskReview.ts";
 
 const TestLayer = ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -22,18 +17,6 @@ const git = (cwd: string, ...args: string[]) =>
     const output = yield* runner.run({ command: "git", args: ["-C", cwd, ...args] });
     if (output.code !== 0) return yield* Effect.die(`git ${args.join(" ")}: ${output.stderr}`);
     return output.stdout.trim();
-  });
-
-const textGeneration = (
-  generatePrContent: TextGeneration["Service"]["generatePrContent"],
-): TextGeneration["Service"] =>
-  TextGeneration.of({
-    generateCommitMessage: () => Effect.die("not used"),
-    generatePrContent,
-    generateBranchName: () => Effect.die("not used"),
-    generateThreadTitle: () => Effect.die("not used"),
-    generateReviewGuide: () => Effect.die("not used"),
-    generateTranscriptionPostProcessing: () => Effect.die("not used"),
   });
 
 const commitFile = (
@@ -128,26 +111,12 @@ it("reads the summary each task merge recorded and leaves out the task's own mer
 });
 
 it.layer(TestLayer)("readTaskReview", (it) => {
-  it.effect("lists what others merged since the task started next to the task's summary", () =>
+  it.effect("lists what others merged since the task started next to the task's commits", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const task = yield* makeTaskWithIncomingWork;
 
-        const review = yield* readTaskReview({
-          cwd: task,
-          targetRef: "staging",
-          modelSelection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
-        }).pipe(
-          Effect.provideService(
-            TextGeneration,
-            textGeneration(() =>
-              Effect.succeed({
-                title: "La lista de chats va más rápida",
-                body: "## Resumen\n- La lista va rápida con muchos mensajes\n\n## Cómo probarlo\n- Abre un chat con muchos mensajes",
-              }),
-            ),
-          ),
-        );
+        const review = yield* readTaskReview({ cwd: task, targetRef: "staging" });
 
         assert.deepStrictEqual(
           review.incoming.map(({ author, title, summary, howToTest }) => ({
@@ -170,41 +139,12 @@ it.layer(TestLayer)("readTaskReview", (it) => {
           ],
         );
         assert.deepStrictEqual(review.own, {
-          title: "La lista de chats va más rápida",
-          summary: ["La lista va rápida con muchos mensajes"],
-          howToTest: ["Abre un chat con muchos mensajes"],
-          generated: true,
-        });
-        assert.deepStrictEqual(review.sharedFiles, ["chat.ts"]);
-      }),
-    ),
-  );
-
-  it.effect("falls back to the task's commits when the summary cannot be written", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const task = yield* makeTaskWithIncomingWork;
-
-        const review = yield* readTaskReview({
-          cwd: task,
-          targetRef: "staging",
-          modelSelection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
-        }).pipe(
-          Effect.provideService(
-            TextGeneration,
-            textGeneration(() =>
-              Effect.fail(new TextGenerationError({ operation: "generatePrContent", detail: "x" })),
-            ),
-          ),
-        );
-
-        assert.deepStrictEqual(review.own, {
           title: "perf: faster chat list",
           summary: ["perf: faster chat list"],
           howToTest: [],
           generated: false,
         });
-        assert.equal(review.incoming.length, 2);
+        assert.deepStrictEqual(review.sharedFiles, ["chat.ts"]);
       }),
     ),
   );

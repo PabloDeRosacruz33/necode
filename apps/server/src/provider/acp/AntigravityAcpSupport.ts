@@ -96,9 +96,7 @@ export const antigravityServesT3Code = (version: string) => {
   return parsed === undefined || compareVersions(parsed, OPEN_MODEL_ACCESS_RELEASE) >= 0;
 };
 
-export const antigravityAppendsSystemPrompt = (
-  initializeResult: EffectAcpSchema.InitializeResponse,
-) => {
+const antigravityAppendsSystemPrompt = (initializeResult: EffectAcpSchema.InitializeResponse) => {
   const extension = initializeResult.agentCapabilities?._meta?.antigravity;
   return (
     Predicate.isObject(extension) &&

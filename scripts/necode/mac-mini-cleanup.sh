@@ -84,10 +84,6 @@ run() {
   if [ -d "$HOME/.necode/userdata/logs" ]; then
     find "$HOME/.necode/userdata/logs" -maxdepth 2 -type f \( -name "*.ndjson.*" -o -name "*.log.*" \) -mtime +3 -delete 2>/dev/null || true
   fi
-  # Re-sync all AI accounts (Claude accounts, Codex, Antigravity) to ~/.necora/ai-config/ so drift never accumulates.
-  if [ -x "$HOME/.necora/ai-config/sync.sh" ]; then
-    "$HOME/.necora/ai-config/sync.sh" >>"$STATE/cleanup.log" 2>&1 || log "ai-config sync reported an issue"
-  fi
   xcrun simctl delete unavailable >/dev/null 2>&1 || true
   log "free before ${before} GB, after $(free_gb) GB"
 }

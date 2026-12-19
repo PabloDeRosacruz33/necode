@@ -59,7 +59,6 @@ import { expoGoSimulatorUrl } from "./macApp/expoGo.ts";
 import { expoGoUrl, resolveIosSimulatorPlan } from "./macApp/iosSimulatorPlan.ts";
 import { expandHomePath } from "./os-jank.ts";
 import * as ProcessRunner from "./processRunner.ts";
-import { TextGeneration } from "./textGeneration/TextGeneration.ts";
 
 /** Tells a setup script its dependencies were cloned from a matching checkout already. */
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
@@ -2262,7 +2261,6 @@ export const layerWsRpc = (
       };
       const diskSpace = yield* Effect.serviceOption(DiskSpace.DiskSpace);
       const voiceTranscription = yield* VoiceTranscription.VoiceTranscription;
-      const textGeneration = yield* TextGeneration;
       // Tasks someone starts are named after them (`roi/…`), from their git identity.
       const memberBranchPrefix =
         memberId === null
@@ -4989,31 +4987,7 @@ export const layerWsRpc = (
             ).pipe(Effect.map((setup) => runMergeTaskCheck(input.cwd, setup))),
           ),
         [WS_METHODS.vcsMergeTaskReview]: (input) =>
-          Effect.gen(function* () {
-            const settings = yield* serverSettings.getSettings.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new GitCommandError({
-                    operation: "MergeTaskReview.settings",
-                    command: "merge review",
-                    cwd: input.cwd,
-                    detail: `Could not read the settings: ${cause.message}`,
-                  }),
-              ),
-            );
-            const providers = yield* providerRegistry.getProviders;
-            return yield* withTaskWorktreeServices(
-              readTaskReview({
-                cwd: input.cwd,
-                targetRef: input.targetRef,
-                modelSelection: ServerSettings.resolveSourceControlWriterModelSelection(
-                  settings,
-                  providers,
-                  null,
-                ),
-              }).pipe(Effect.provideService(TextGeneration, textGeneration)),
-            );
-          }),
+          withTaskWorktreeServices(readTaskReview({ cwd: input.cwd, targetRef: input.targetRef })),
         [WS_METHODS.vcsMergeTaskPublish]: (input) =>
           // The merge commit is by the person the task's thread is working for.
           (input.threadId ? team.gitIdentityForThread(input.threadId) : Effect.succeed(null)).pipe(
