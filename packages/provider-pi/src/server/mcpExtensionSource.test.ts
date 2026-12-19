@@ -5,7 +5,6 @@ import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import { PI_T3_MCP_EXTENSION_SOURCE, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
@@ -82,51 +81,17 @@ async function loadHooks(
 }
 
 describe("Pi orchestration prompt section", () => {
-  it.each([
-    {
-      name: "on Pi builds without prompt sections",
-      events: [
-        { systemPrompt: "base" },
-        { systemPrompt: "base", systemPromptOptions: {} },
-        { systemPrompt: "base", systemPromptOptions: { sections: null } },
-      ],
-    },
-  ])("appends guidance $name", async ({ events }) => {
-    const bridge = await loadMcpBridge({ browserToolsAvailable: true });
-    const hook = bridge.handlers.get("before_agent_start")!;
-    for (const event of events) {
-      const result = await hook(event, { ui: { notify: assert.fail } });
-      assert.isDefined(result);
-      assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
-      assert.include(result!.systemPrompt, "orchestrator_capabilities");
-      assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
-      assert.include(result!.systemPrompt, "## T3 Code browser");
-      const withoutBrowser = await loadMcpBridge();
-      assert.notInclude(
-        (await withoutBrowser.handlers.get("before_agent_start")!(event, {
-          ui: { notify: assert.fail },
-        }))!.systemPrompt,
-        "## T3 Code browser",
-      );
-      const sections = {};
-      await hook(
-        { systemPrompt: "base", systemPromptOptions: { sections } },
-        { ui: { notify: assert.fail } },
-      );
-      assert.include(JSON.stringify(sections), "## T3 Code browser");
-    }
-  });
-
-  it("sets the guidance section on Pi builds with prompt sections", async () => {
+  it("adds no process rules to the system prompt", async () => {
     const bridge = await loadMcpBridge();
+    const hook = bridge.handlers.get("before_agent_start")!;
     const sections: Record<string, string> = {};
-    const result = await bridge.handlers.get("before_agent_start")!(
+    for (const event of [
+      { systemPrompt: "base" },
       { systemPrompt: "base", systemPromptOptions: { sections } },
-      { ui: { notify: assert.fail } },
-    );
-    assert.isUndefined(result);
-    assert.include(sections.t3_code_orchestration, "orchestrator_capabilities");
-    assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+    ]) {
+      assert.isUndefined(await hook(event, { ui: { notify: assert.fail } }));
+    }
+    assert.deepEqual(sections, {});
   });
 });
 
@@ -237,7 +202,7 @@ describe("Pi MCP tool exposure", () => {
     const start = bridge.handlers.get("before_agent_start");
     assert.isDefined(start);
     const prompt = await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
-    assert.include(prompt?.systemPrompt ?? "", "orchestrator_capabilities");
+    assert.isUndefined(prompt);
     assert.equal(bridge.servers.length, 0);
     assert.equal(bridge.tools.length, 8);
     const aliases = [

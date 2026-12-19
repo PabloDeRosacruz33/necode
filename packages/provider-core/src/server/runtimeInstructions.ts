@@ -9,24 +9,6 @@ const AGENT_FEEDBACK_INSTRUCTIONS = {
   auto: "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a Necode tool or `t3` command fails or gives a wrong result, the user corrects how you use Necode, or a Necode capability you looked for is missing. Once per problem; also when the user asks. Only about Necode, never the user's code or other tools.",
 } satisfies Record<AgentFeedbackMode, string>;
 
-/** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
-export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
-Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children never watch, even if the brief says babysit. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, no sleep, loops, gh --watch, Monitor or ScheduleWakeup. Before handback, call unwatch_pull_request on any PR you watch. When pull_request_* tools are listed, use them, ci_logs and ci_rerun for PRs and checks, not forge CLIs, unless the user asks. pull_request_create links for you.
-If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
-</pull_request_linking>`;
-
-// Necode's merge dialog walks the same steps; this makes them hold for any merge an agent does,
-// whether the user clicked a button or asked for it in chat. Sent with every runtime_info, even
-// when the session's system prompt already carries the linking instructions.
-const MERGE_PROTOCOL_INSTRUCTIONS = `<merge_protocol>
-Merging into a branch others also use (the project's integration branch such as staging, or main) is a process, not a command. Follow it whenever you merge, push, or merge a pull request into such a branch, however the user asked for it ("mergéalo", "súbelo a staging", a button):
-1. Fetch, then see what reached that branch since this work started: \`git log --first-parent <start>..origin/<branch>\` with authors and messages, and which of those changes touch the same files as this work or remove what this work added.
-2. If others' work came in, stop before merging. Tell the user plainly, in their language and without jargon: who pushed what, what this work does, and where they overlap or one undoes the other. Ask how to proceed and wait.
-3. Merge keeping what is already on the branch and reapplying this work on top; never restore an older version of a file to make this work fit. Run the project's checks, ask the user to try both their changes and this work by hand, and push only after they confirm. Never push straight to the branch to skip these steps.
-4. Record it: the merge commit says what this work changes (## Resumen), how to try it (## Cómo probarlo) and what it was combined with and decided. Where one side's code was dropped or replaced, leave a short comment at that code saying what was removed, why and who decided, so a later agent does not silently undo it or bring it back.
-The same applies when bringing the branch into this work: if incoming changes remove or rewrite what this work did, stop and say "X pushed Y, which changes Z of ours; how do you want to act?". Read such merge comments before changing the code they sit on.
-</merge_protocol>`;
-
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -34,8 +16,6 @@ export function buildRuntimeInstructions(runtime: {
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
-  /** False when the session's system prompt already carries the linking instructions. */
-  readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
 }): string {
@@ -47,16 +27,12 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in Necode through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in Necode's files viewer.</runtime_info>\n\n${MERGE_PROTOCOL_INSTRUCTIONS}`;
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in Necode through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in Necode's files viewer.</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
-  const linked =
-    runtime.pullRequestLinking === false
-      ? runtimeInfo
-      : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  return [runtimeInfo + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
 }
 
 function toSingleLine(value: string): string {

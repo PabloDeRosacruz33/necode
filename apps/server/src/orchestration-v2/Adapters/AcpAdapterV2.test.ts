@@ -869,10 +869,13 @@ function assertReinjectedInstructions(
 ) {
   const text = blocks[0]?.text ?? "";
   assert.include(text, "T3 Code interaction mode: Default");
-  assert.include(text, "## T3 Code browser");
-  assert.include(text, "T3 Code orchestration");
+  assert.notInclude(text, "## T3 Code browser");
+  assert.notInclude(text, "## T3 Code orchestration");
+  assert.notInclude(text, "### Visuals and preview");
   assert.include(text, `<user_request>\n${request}\n</user_request>`);
   assert.include(blocks[1]?.text ?? "", "<runtime_info>");
+  assert.notInclude(blocks[1]?.text ?? "", "<merge_protocol>");
+  assert.notInclude(blocks[1]?.text ?? "", "<pull_request_linking>");
 }
 
 const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
@@ -2447,7 +2450,7 @@ describe("AcpAdapterV2", () => {
         assert.equal(firstDefault.textBlockCount, 2);
         assert.include(firstDefault.prompt, "T3 Code interaction mode: Default");
         assert.notInclude(firstDefault.prompt, "## T3 Code browser");
-        assert.include(firstDefault.prompt, "T3 Code orchestration");
+        assert.notInclude(firstDefault.prompt, "## T3 Code orchestration");
         assert.include(firstDefault.prompt, "<runtime_info>");
         assert.notInclude(
           firstDefault.methods,
