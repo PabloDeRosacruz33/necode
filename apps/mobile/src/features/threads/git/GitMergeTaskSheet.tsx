@@ -1,8 +1,8 @@
 import {
-  buildMergeTaskPrompt,
   buildResolveConflictsPrompt,
   buildReviewChecklist,
   buildTaskMergeMessage,
+  buildTestMissionPrompt,
   nextPermanentTaskName,
 } from "@t3tools/client-runtime/task-flow";
 import {
@@ -357,7 +357,9 @@ export function GitMergeTaskSheet(
               return next;
             })
           }
-          onAskAgentToMerge={() => askAgent(buildMergeTaskPrompt({ branch, targetRef }))}
+          onAskHowToTest={() =>
+            askAgent(buildTestMissionPrompt({ branch, targetRef, review: step.review }))
+          }
           onCheckAndMerge={() =>
             setStep({ kind: "checking", runId: uuidv4(), headSha: step.headSha })
           }
@@ -549,7 +551,7 @@ function ReviewPanel(props: {
   readonly targetRef: string;
   readonly tested: ReadonlySet<string>;
   readonly onToggle: (key: string) => void;
-  readonly onAskAgentToMerge: () => void;
+  readonly onAskHowToTest: () => void;
   readonly onCheckAndMerge: () => void;
 }) {
   const { review, targetRef } = props;
@@ -633,8 +635,8 @@ function ReviewPanel(props: {
           })}
           <SheetActionButton
             icon="text.bubble"
-            label="Que lo fusione el agente"
-            onPress={props.onAskAgentToMerge}
+            label="Pedir al agente cómo probarlo"
+            onPress={props.onAskHowToTest}
           />
         </>
       ) : null}

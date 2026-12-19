@@ -37,9 +37,9 @@ import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import {
-  buildMergeTaskPrompt,
   buildReviewChecklist,
   buildTaskMergeMessage,
+  buildTestMissionPrompt,
   type ReviewChecklistItem,
 } from "@t3tools/client-runtime/task-flow";
 
@@ -561,9 +561,11 @@ export function MergeTaskDialog({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => askAgent(buildMergeTaskPrompt({ branch, targetRef }))}
+                  onClick={() =>
+                    askAgent(buildTestMissionPrompt({ branch, targetRef, review: step.review }))
+                  }
                 >
-                  Que lo fusione el agente
+                  Pedir al agente cómo probarlo
                 </Button>
               ) : null}
               <Button
