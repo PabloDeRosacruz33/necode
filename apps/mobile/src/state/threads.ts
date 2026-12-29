@@ -11,7 +11,12 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
+import {
+  threadLastUsedTimes,
+  type ThreadLastUsedTimes,
+} from "@t3tools/client-runtime/state/thread-list";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -128,6 +133,15 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */
 export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;
+/** Steady rows hold through opens, so the last-used order reads its times from the live rows. */
+export const threadLastUsedTimesAtom = Atom.make((get) =>
+  threadLastUsedTimes(
+    get(searchThreadShellsAtom),
+    Option.getOrUndefined(get.self<ThreadLastUsedTimes>()),
+  ),
+).pipe(Atom.withLabel("mobile:thread-last-used-times"));
+/** Stands in for `threadLastUsedTimesAtom` while the list is in its usual order. */
+export const noLastUsedTimesAtom = Atom.make<ThreadLastUsedTimes | null>(null);
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

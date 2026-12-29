@@ -22,6 +22,7 @@ import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
+import { useThreadSortMenu } from "../../home/useThreadSortMenu";
 import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
 
 const SEARCH_LABELS = {
@@ -54,12 +55,15 @@ export function WorkspaceToolbar(props: {
   const { panes } = useWorkspacePaneState();
   const searchRef = useRef<SearchBarCommands>(null);
   const settingsMenu = useSettingsEnvironmentMenu();
+  const sortMenu = useThreadSortMenu();
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
   const searchLabel = m(
     SEARCH_LABELS[selectedTab === "usage" || selectedTab === "workflows" ? "threads" : selectedTab],
   );
+  // Search results list by rank, so the order has no effect on them.
+  const searching = tab.query.trim().length > 0;
   const { isTabActive: isListTabActive } = workspace;
   // A retained tab slot stays mounted while another is shown.
   const isTabActive = (tab: typeof selectedTab) =>
@@ -146,6 +150,8 @@ export function WorkspaceToolbar(props: {
   }, [restoreSearch, tabActive, bottomSearch]);
   const bottomCompose =
     deviceType === "duo-unfolded" && bottomSearch && searchVisible && compose !== null;
+  const threadSort =
+    selectedTab === "threads" && !searching ? createNativeHeaderMenu(sortMenu) : null;
   const composeButton = (
     <Toolbar.Button
       identifier="workspace-compose"
@@ -238,6 +244,7 @@ export function WorkspaceToolbar(props: {
         <Toolbar placement="right">
           {searchButton}
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
+          {bottomSearch && !foldedSearch ? null : threadSort}
           {selectedTab === "threads" && searchHistory.menu
             ? createNativeHeaderMenu(searchHistory.menu)
             : null}
@@ -255,6 +262,7 @@ export function WorkspaceToolbar(props: {
       <Toolbar placement="bottom">
         {sidebarTabs === "toolbar" ? <WorkspaceTabToolbarButtons /> : null}
         {bottomSearch && searchVisible ? <Toolbar.SearchBarSlot /> : null}
+        {bottomSearch && searchVisible && !foldedSearch ? threadSort : null}
         {bottomCompose ? <Toolbar.Spacer width={0} /> : null}
         {bottomCompose ? composeButton : null}
       </Toolbar>

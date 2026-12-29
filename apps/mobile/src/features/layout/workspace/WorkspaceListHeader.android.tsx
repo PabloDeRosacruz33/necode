@@ -8,6 +8,7 @@ import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
+import { useThreadSortMenu } from "../../home/useThreadSortMenu";
 import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
 import {
   workspaceListFilterIcon,
@@ -33,6 +34,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     },
     () => onSearchQueryChange(""),
   );
+  const sortMenu = useThreadSortMenu();
   const [searchOpen, setSearchOpen] = useState(false);
   const searching = searchOpen || search.value.length > 0;
   const openSearch = () => {
@@ -92,6 +94,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       menus={
         connectionState.hasConnections
           ? [
+              sortMenu,
               {
                 title: gt`Filter threads`,
                 icon: workspaceListFilterIcon(props.filter.customized),

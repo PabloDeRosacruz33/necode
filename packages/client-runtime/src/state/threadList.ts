@@ -11,6 +11,7 @@ import {
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
 import {
+  threadLastUsedAt,
   threadSearchMatchKey,
   threadSearchSubject,
   type ThreadSearchShell,
@@ -159,6 +160,7 @@ export type PartitionableThread = Pick<
   | "latestUserAuthoredMessageAt"
   | "latestUserMessageAt"
   | "lineage"
+  | "opens"
   | "pendingGuestMessageCount"
   | "pendingSubagentRequest"
   | "pendingUserInputAt"
@@ -191,6 +193,8 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
+  /** Sort active threads by these times of last use; see `threadLastUsedTimes`. */
+  readonly activeLastUsedAt?: ThreadLastUsedTimes | null | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
   readonly sortSettled?: ((threads: readonly T[]) => readonly T[]) | undefined;
@@ -211,6 +215,47 @@ export interface ThreadListPartition<T> {
   readonly settledThreads: readonly T[];
   readonly searchableThreads: readonly T[];
   readonly nextSnoozeWakeAt: string | null;
+}
+
+/** Epoch milliseconds of each thread's last use, by `threadSearchMatchKey`. */
+export type ThreadLastUsedTimes = ReadonlyMap<string, number>;
+
+/**
+ * When the user last wrote in or opened each thread. Read it from live shells: the steady shells
+ * lists render hold through opens. Returns `previous` when no time changed.
+ */
+export function threadLastUsedTimes(
+  threads: readonly Parameters<typeof threadLastUsedAt>[0][],
+  previous?: ThreadLastUsedTimes,
+): ThreadLastUsedTimes {
+  const times = new Map(
+    threads.map((thread) => [
+      threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      threadLastUsedAt(thread),
+    ]),
+  );
+  if (previous?.size !== times.size) return times;
+  for (const [key, time] of times) if (previous.get(key) !== time) return times;
+  return previous;
+}
+
+/** The threads the user last wrote in or opened first. */
+export function sortThreadsByLastUsed<T extends Parameters<typeof threadLastUsedAt>[0]>(
+  threads: readonly T[],
+  times: ThreadLastUsedTimes,
+): T[] {
+  return threads
+    .map((thread) => ({
+      thread,
+      usedAt:
+        times.get(
+          threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+        ) ?? threadLastUsedAt(thread),
+    }))
+    .sort(
+      (left, right) => right.usedAt - left.usedAt || left.thread.id.localeCompare(right.thread.id),
+    )
+    .map(({ thread }) => thread);
 }
 
 export function partitionThreadList<T extends PartitionableThread>(
@@ -272,11 +317,13 @@ export function partitionThreadList<T extends PartitionableThread>(
   placePinnedGroups(pinned, active);
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   const activeThreads = adjacentGroupMembers(
-    input.sortActiveBySend
-      ? sortWorkingThreadsBySend(active)
-      : workingShelfEnabled
-        ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
-        : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
+    input.activeLastUsedAt
+      ? sortThreadsByLastUsed(active, input.activeLastUsedAt)
+      : input.sortActiveBySend
+        ? sortWorkingThreadsBySend(active)
+        : workingShelfEnabled
+          ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
+          : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
   );
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working));
   const snoozedThreads = adjacentGroupMembers(sortSnoozedThreads(snoozed));

@@ -17,6 +17,7 @@ import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2";
 
 vi.mock("../../state/threads", () => ({
+  noLastUsedTimesAtom: Atom.make(null),
   olderSettledThreads: { shelfAtom: vi.fn() },
   threadFamilies: { mountRows: () => () => {} },
 }));

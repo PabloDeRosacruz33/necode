@@ -6,6 +6,7 @@ import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
+import { useThreadSortMenu } from "../../home/useThreadSortMenu";
 import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
 import {
   workspaceListFilterIcon,
@@ -47,12 +48,14 @@ function SidebarColumnHeader(
     }
     return true;
   });
+  const sortMenu = useThreadSortMenu();
   const items = createWorkspaceListHeaderItems({
     filter: {
       accessibilityLabel: gt`Filter threads`,
       icon: workspaceListFilterIcon(props.filter.customized),
       title: gt`Thread list options`,
       items: [
+        { id: "sort", title: sortMenu.title, items: sortMenu.items },
         ...props.filter.items,
         ...(searchHistory.menu
           ? [

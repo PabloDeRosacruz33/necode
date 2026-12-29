@@ -36,6 +36,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { threadLastUsedTimes } from "@t3tools/client-runtime/state/thread-list";
 import type { MenuAction } from "@react-native-menu/menu";
 import { describe, expect, it } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
@@ -1255,6 +1256,92 @@ describe("Working section beta", () => {
     const off = build({ workingShelfEnabled: false });
     expect(ids(off)).toContain("working");
     expect(off.workingCount).toBe(0);
+  });
+});
+
+describe("sorted by last use", () => {
+  const at = (hour: number) => `2026-06-01T0${hour}:00:00.000Z`;
+  const thread = (id: string, input: Partial<EnvironmentThreadShell> = {}) =>
+    makeThread({
+      id: ThreadId.make(id),
+      title: id,
+      createdAt: at(0),
+      latestUserMessageAt: at(0),
+      latestUserAuthoredMessageAt: at(0),
+      ...input,
+    });
+  const wrote = (hour: number) => ({
+    latestUserMessageAt: at(hour),
+    latestUserAuthoredMessageAt: at(hour),
+  });
+  const opened = (hour: number) => ({
+    opens: { openedAt: Date.parse(at(hour)), score: 1, picks: [] },
+  });
+  const ids = (threads: EnvironmentThreadShell[]) =>
+    buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      settledShelfExpanded: true,
+      lastUsedAt: threadLastUsedTimes(threads),
+    }).items.map((item) => item.thread.id);
+
+  it("puts the thread the user last opened or wrote in first", () => {
+    expect(
+      ids([
+        thread("wrote-early", wrote(1)),
+        thread("opened-late", { ...wrote(1), ...opened(5) }),
+        thread("wrote-late", { ...wrote(4), ...opened(2) }),
+      ]),
+    ).toEqual(["opened-late", "wrote-late", "wrote-early"]);
+  });
+
+  it("follows a newer open than the rows it is given", () => {
+    const rows = [thread("a", wrote(3)), thread("b", wrote(2))];
+    const times = threadLastUsedTimes([rows[0]!, thread("b", { ...wrote(2), ...opened(5) })]);
+    const layout = buildThreadListV2Items({
+      threads: rows,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      lastUsedAt: times,
+    });
+    expect(layout.items.map((item) => item.thread.id)).toEqual(["b", "a"]);
+    // The list re-sorts only when the map changes identity.
+    expect(threadLastUsedTimes(rows, times)).not.toBe(times);
+    const unchanged = threadLastUsedTimes(rows);
+    expect(threadLastUsedTimes(rows, unchanged)).toBe(unchanged);
+  });
+
+  it("does not lift a thread for agent activity alone", () => {
+    expect(
+      ids([
+        thread("agent-busy", {
+          updatedAt: at(9),
+          runtime: {
+            status: "running",
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "Codex",
+            lastError: null,
+            updatedAt: at(9),
+          },
+        }),
+        thread("used", opened(2)),
+      ]),
+    ).toEqual(["used", "agent-busy"]);
+  });
+
+  it("keeps pinned threads first and settled threads last", () => {
+    expect(
+      ids([
+        thread("settled", { ...opened(9), settledOverride: "settled", settledAt: at(9) }),
+        thread("used", opened(5)),
+        thread("pinned", { pinnedAt: at(0) }),
+      ]),
+    ).toEqual(["pinned", "used", "settled"]);
   });
 });
 

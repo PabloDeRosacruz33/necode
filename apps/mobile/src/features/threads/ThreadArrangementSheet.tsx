@@ -3,6 +3,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { sortThreadsByLastUsed } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   sortInboxThreadsByReturn,
@@ -23,7 +24,9 @@ import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
+  noLastUsedTimesAtom,
   steadyNavigationThreadShellsAtom,
+  threadLastUsedTimesAtom,
   steadyShellsHoldingAtom,
   useLiveThreadRows,
 } from "../../state/threads";
@@ -202,7 +205,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   useLiveThreadRows();
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
-  const { workingShelfEnabled, boringSidebarEnabled } = useThreadListV2ShelfPreferences();
+  const { workingShelfEnabled, boringSidebarEnabled, sortByLastUsed } =
+    useThreadListV2ShelfPreferences();
+  const lastUsedAt = useAtomValue(sortByLastUsed ? threadLastUsedTimesAtom : noLastUsedTimesAtom);
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(
@@ -231,11 +236,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     );
     return {
       pinned,
-      active: boringSidebarEnabled
-        ? sortWorkingThreadsBySend(active)
-        : workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
-          : active,
+      active:
+        lastUsedAt !== null
+          ? sortThreadsByLastUsed(active, lastUsedAt)
+          : boringSidebarEnabled
+            ? sortWorkingThreadsBySend(active)
+            : workingShelfEnabled
+              ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
+              : active,
       snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
       settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),
     };
@@ -247,12 +255,13 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     pendingOrder,
     workingShelfEnabled,
     boringSidebarEnabled,
+    lastUsedAt,
   ]);
   const listedSettled = sections.settled.filter(olderSettledShelf.isListed);
   useOlderSettledShelfGrowth(olderSettledShelf, listedSettled);
   const visibleSettled = listedSettled.slice(0, settledVisibleCount);
   const settledCount = sections.settled.length + olderSettledShelf.unloadedCount(threads);
-  const activeAutoSorted = workingShelfEnabled || boringSidebarEnabled;
+  const activeAutoSorted = workingShelfEnabled || boringSidebarEnabled || sortByLastUsed;
   const planners = useMemo(() => {
     const planner = (section: "pinned" | "active") =>
       createThreadMovePlanner({

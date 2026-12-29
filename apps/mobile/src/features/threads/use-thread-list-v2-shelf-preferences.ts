@@ -13,10 +13,14 @@ export function useThreadListV2ShelfPreferences() {
     loaded && preferencesResult.value.threadListSnoozedShelfExpanded === true;
   const settledShelfExpanded =
     loaded && preferencesResult.value.threadListSettledShelfExpanded === true;
-  const workingShelfEnabled = loaded && preferencesResult.value.workingShelfEnabled !== false;
+  const sortByLastUsed = loaded && preferencesResult.value.threadListSort === "lastUsed";
+  // Sorted by last use the list is flat, so the Working shelf and project folders step aside.
+  const workingShelfEnabled =
+    loaded && !sortByLastUsed && preferencesResult.value.workingShelfEnabled !== false;
   const workingShelfExpanded =
     loaded && preferencesResult.value.threadListWorkingShelfExpanded === true;
-  const boringSidebarEnabled = loaded && preferencesResult.value.boringSidebarEnabled === true;
+  const boringSidebarEnabled =
+    loaded && !sortByLastUsed && preferencesResult.value.boringSidebarEnabled === true;
   const collapsedFolders = loaded
     ? preferencesResult.value.threadListCollapsedProjectFolders
     : null;
@@ -63,6 +67,7 @@ export function useThreadListV2ShelfPreferences() {
 
   return {
     loaded,
+    sortByLastUsed,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,

@@ -336,6 +336,26 @@ export function threadSearchSubject(
   return subject;
 }
 
+/** When the user last used a thread: their last message in it or their last open of it. */
+export function threadLastUsedAt(
+  thread: Pick<
+    ThreadSearchShell,
+    | "environmentId"
+    | "id"
+    | "createdAt"
+    | "updatedAt"
+    | "latestUserMessageAt"
+    | "latestUserAuthoredMessageAt"
+    | "opens"
+  >,
+): number {
+  return Math.max(
+    getThreadSortTimestamp(thread, "updated_at"),
+    thread.opens?.openedAt ?? 0,
+    localThreadOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0,
+  );
+}
+
 const subjectCache = new WeakMap<
   ThreadSearchShell,
   {

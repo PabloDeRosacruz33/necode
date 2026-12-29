@@ -39,6 +39,7 @@ import {
   type ThreadListV2ProjectFolder,
   type ThreadListV2ProjectFolderListItem,
   type ThreadListV2ProjectFolderMoreListItem,
+  type ThreadLastUsedTimes,
   type ThreadListV2ProjectFolders,
   type ThreadListV2Variant,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -719,6 +720,8 @@ export function buildThreadListV2Items(input: {
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
+  /** One list by last use, in place of the Working shelf, project folders, and manual order. */
+  readonly lastUsedAt?: ThreadLastUsedTimes | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
   readonly snoozedShelfExpanded?: boolean;
@@ -745,8 +748,11 @@ export function buildThreadListV2Items(input: {
   const scopedProjectKeys = input.projectRefs
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
     : null;
-  const projectFolders = input.projectFolders ?? null;
-  const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
+  const lastUsedAt = input.lastUsedAt ?? null;
+  const sortByLastUsed = lastUsedAt !== null;
+  const projectFolders = sortByLastUsed ? null : (input.projectFolders ?? null);
+  const workingShelfEnabled =
+    input.workingShelfEnabled === true && projectFolders === null && !sortByLastUsed;
   const partition = partitionThreadList({
     threads: input.threads,
     now,
@@ -758,6 +764,7 @@ export function buildThreadListV2Items(input: {
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
     sortActiveBySend: projectFolders !== null,
+    activeLastUsedAt: lastUsedAt,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
     sortSettled: sortSettledThreadsReusingLast,
@@ -823,7 +830,7 @@ export function buildThreadListV2Items(input: {
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
   const orderedActive =
-    projectFolders !== null || workingShelfEnabled
+    projectFolders !== null || workingShelfEnabled || sortByLastUsed
       ? partition.activeThreads
       : adjacentGroupMembers(applyPendingThreadOrder(partition.activeThreads, "active", pending));
   const selectedThreadKey = input.selectedThreadKey ?? null;
