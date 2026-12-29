@@ -1298,6 +1298,16 @@ describe("sorted by last use", () => {
     ).toEqual(["opened-late", "wrote-late", "wrote-early"]);
   });
 
+  it("orders pinned threads by last use too, still above the rest", () => {
+    expect(
+      ids([
+        thread("active-latest", wrote(6)),
+        thread("pinned-early", { ...wrote(1), pinnedAt: at(1), pinOrderKey: "a" }),
+        thread("pinned-late", { ...wrote(1), ...opened(5), pinnedAt: at(1), pinOrderKey: "b" }),
+      ]),
+    ).toEqual(["pinned-late", "pinned-early", "active-latest"]);
+  });
+
   it("follows a newer open than the rows it is given", () => {
     const rows = [thread("a", wrote(3)), thread("b", wrote(2))];
     const times = threadLastUsedTimes([rows[0]!, thread("b", { ...wrote(2), ...opened(5) })]);

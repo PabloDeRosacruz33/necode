@@ -37,6 +37,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import { hapticSelection } from "../../lib/haptics";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -317,13 +318,14 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                           "min-h-12 w-full rounded-2xl border px-3.5 py-3",
                           selected ? "border-primary bg-primary/10" : "border-border bg-input",
                         )}
-                        onPress={() =>
+                        onPress={() => {
+                          hapticSelection();
                           props.onSelectOption(
                             props.pendingUserInput.requestId,
                             question,
                             optionValue,
-                          )
-                        }
+                          );
+                        }}
                       >
                         <View className="min-w-0 flex-1 gap-0.5">
                           <Text

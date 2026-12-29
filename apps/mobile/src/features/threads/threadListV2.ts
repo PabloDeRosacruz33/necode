@@ -52,6 +52,7 @@ import {
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  type ActiveOrder,
   sortActiveThreadsByOrderKey,
   resolveSettledThreadTimestamp,
   resolveThreadActivityTimestamp,
@@ -356,6 +357,7 @@ export function getThreadListV2OrderedSection(input: {
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly activeOrder?: ActiveOrder<EnvironmentThreadShell> | undefined;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const visible = filterVisibleThreadListThreads(input.threads, {
@@ -377,7 +379,7 @@ export function getThreadListV2OrderedSection(input: {
   const ordered =
     input.section === "pinned"
       ? sortPinnedThreadsByOrderKey(threads)
-      : sortActiveThreadsByOrderKey(threads, undefined, visible);
+      : sortActiveThreadsByOrderKey(threads, input.activeOrder, visible);
   const pending =
     input.pendingOrder?.section === input.section
       ? reconcilePendingThreadOrder(input.pendingOrder, ordered)
@@ -425,6 +427,8 @@ export interface ThreadListV2ThreadListItem {
   /** Include queued state in item equality; outbox writes do not update thread shells. */
   readonly hasQueuedMessages: boolean;
   readonly reorderSupported: boolean;
+  /** The row can be lifted with a long press and dropped at another position. */
+  readonly dragSupported: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
 }
@@ -507,6 +511,7 @@ export function threadListV2ListItemsAreEqual(
         previous.showTrailingDivider === item.showTrailingDivider &&
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.reorderSupported === item.reorderSupported &&
+        previous.dragSupported === item.dragSupported &&
         previous.canMoveUp === item.canMoveUp &&
         previous.canMoveDown === item.canMoveDown
       );
@@ -596,7 +601,12 @@ export function buildThreadListV2ListItems(input: {
 }): ThreadListV2ListItem[] {
   const resolve = input.resolve ?? m;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const threadItems = input.items.map((item): ThreadListV2ListItem => {
+  const listedEnd =
+    input.workingShelfHeaderIndex ??
+    input.snoozedShelfHeaderIndex ??
+    input.settledShelfHeaderIndex ??
+    input.items.length;
+  const threadItems = input.items.map((item, index): ThreadListV2ListItem => {
     const snoozeWakeLabelText =
       item.snoozed && item.thread.snoozedUntil != null && input.snoozeLabelNow !== undefined
         ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
@@ -630,6 +640,14 @@ export function buildThreadListV2ListItems(input: {
       hasQueuedMessages:
         queuedThreadKeys?.has(`${item.thread.environmentId}:${item.thread.id}`) === true,
       reorderSupported,
+      // A group keeps its members together, so its rows have no place of their own to drag to.
+      dragSupported:
+        index < listedEnd &&
+        !item.snoozed &&
+        !item.thread.group &&
+        (item.pinned ? input.pinReorderEnvironmentIds : input.activeReorderEnvironmentIds)?.has(
+          item.thread.environmentId,
+        ) === true,
       canMoveUp: move?.canMoveUp === true,
       canMoveDown: move?.canMoveDown === true,
     };
@@ -830,7 +848,7 @@ export function buildThreadListV2Items(input: {
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
   const orderedActive =
-    projectFolders !== null || workingShelfEnabled || sortByLastUsed
+    projectFolders !== null || sortByLastUsed
       ? partition.activeThreads
       : adjacentGroupMembers(applyPendingThreadOrder(partition.activeThreads, "active", pending));
   const selectedThreadKey = input.selectedThreadKey ?? null;

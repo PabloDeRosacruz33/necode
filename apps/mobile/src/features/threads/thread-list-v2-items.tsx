@@ -20,6 +20,7 @@ import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
+import { ThreadRowMenusContext } from "./threadRowMenus";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -39,7 +40,17 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
-import { memo, useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  memo,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   Platform,
   Pressable,
@@ -54,6 +65,7 @@ import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
+import type { MenuHandle } from "../../components/ui/Menu.types";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -129,6 +141,7 @@ import {
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
+import { hapticSelection } from "../../lib/haptics";
 
 interface StatusLabel {
   // Null when the icon and timer carry the status on their own.
@@ -509,7 +522,10 @@ function ThreadListV2ShelfHeader(
       }}
       className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
       disabled={props.disabled}
-      onPress={props.onToggle}
+      onPress={() => {
+        hapticSelection();
+        props.onToggle();
+      }}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
       <Text
@@ -592,7 +608,10 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
         accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => {
+          hapticSelection();
+          props.onToggle(scope.key);
+        }}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <ProjectFavicon
@@ -638,7 +657,10 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
         importantForAccessibility="no"
         className="h-10 w-7 items-center justify-center"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => {
+          hapticSelection();
+          props.onToggle(scope.key);
+        }}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <SymbolView
@@ -1203,6 +1225,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
   const dormant = useSwipeRowDormant(props.activationKey);
+  const menus = use(ThreadRowMenusContext);
+  const menuRef = useRef<MenuHandle>(null);
+  const menuKey = props.activationKey;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets the list open this row's menu after it lifted the row
+  useEffect(() => {
+    if (!menus || menuKey === undefined) return;
+    return menus.register(menuKey, () => menuRef.current?.open());
+  }, [menus, menuKey]);
 
   const selectThread = () => onSelectThread(thread);
   const { providerStack, providerIconUrl } = useMemo(() => {
@@ -2145,6 +2175,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         }
         onPress={() => {
           close();
+          hapticSelection();
           if (selectionMode) onToggleMultiSelect?.(thread);
           else selectThread();
         }}
@@ -2187,6 +2218,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         className={rowBackgroundClassName}
         onPress={() => {
           close();
+          hapticSelection();
           if (selectionMode) onToggleMultiSelect?.(thread);
           else selectThread();
         }}
@@ -2361,6 +2393,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       >
         {(close) => (
           <Menu
+            menuRef={menuRef}
             accessibilityLabel={rowAccessibilityLabel}
             actions={
               triageOnly

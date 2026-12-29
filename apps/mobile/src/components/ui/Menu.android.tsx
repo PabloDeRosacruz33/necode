@@ -1,7 +1,24 @@
-import * as Haptics from "expo-haptics";
-import { cloneElement, isValidElement, type ReactElement } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+} from "react";
+import { hapticLift } from "../../lib/haptics";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import type { MenuProps } from "./Menu.types";
+import type { MenuHandle, MenuProps } from "./Menu.types";
+
+function MenuTrigger(props: {
+  readonly menuRef: Ref<MenuHandle> | undefined;
+  readonly open: () => void;
+  readonly children: ReactNode;
+}) {
+  const { menuRef, open } = props;
+  useImperativeHandle(menuRef, () => ({ open }), [open]);
+  return props.children;
+}
 
 export function Menu(props: MenuProps) {
   if (props.shouldOpenOnLongPress && isValidElement(props.children)) {
@@ -14,14 +31,16 @@ export function Menu(props: MenuProps) {
         style={props.style}
         onPressAction={props.onPressAction}
       >
-        {(open) =>
-          cloneElement(child, {
-            onLongPress: () => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              open();
-            },
-          })
-        }
+        {(open) => (
+          <MenuTrigger menuRef={props.menuRef} open={open}>
+            {cloneElement(child, {
+              onLongPress: () => {
+                hapticLift();
+                open();
+              },
+            })}
+          </MenuTrigger>
+        )}
       </AndroidAnchoredMenu>
     );
   }

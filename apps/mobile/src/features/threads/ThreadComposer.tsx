@@ -125,6 +125,7 @@ import {
   useThreadSettingsSheetPresentation,
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
+import { hapticLift, hapticTap } from "../../lib/haptics";
 
 export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
@@ -228,7 +229,10 @@ function SendActionButton(props: {
       icon={presentation.icon}
       variant="primary"
       disabled={props.disabled}
-      onPress={() => props.onSend()}
+      onPress={() => {
+        hapticLift();
+        props.onSend();
+      }}
     />
   );
   if (!presentation.offersFollowUpChoice || presentation.action === null || props.disabled) {
@@ -620,6 +624,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: props.environmentId,
       threadTitle: props.selectedThread.title,
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
       projectTitle: props.environmentLabel ?? "Necode",
     });
   };
@@ -1176,7 +1181,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     icon="stop.fill"
                     variant="danger"
                     disabled={!props.canOperateThread}
-                    onPress={props.onStopThread}
+                    onPress={() => {
+                      hapticTap();
+                      props.onStopThread();
+                    }}
                   />
                 ) : showResumeAction && !dictationOwnsSend ? (
                   <ComposerActionButton

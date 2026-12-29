@@ -17,6 +17,7 @@ import { useControlTheme } from "./useControlTheme";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import type { ButtonProps } from "./Button";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
+import { hapticTap } from "../../lib/haptics";
 
 export function Button(props: ButtonProps) {
   const { colors } = useControlTheme();
@@ -72,7 +73,10 @@ export function Button(props: ButtonProps) {
         >
           <Component
             enabled={!props.disabled && !props.loading}
-            onClick={props.onPress}
+            onClick={() => {
+              if (tone !== "text") hapticTap();
+              props.onPress();
+            }}
             modifiers={[
               defaultMinSize({ minHeight: 48 }),
               ...(props.fullWidth ? [fillMaxWidth()] : []),

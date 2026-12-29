@@ -87,6 +87,7 @@ vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
     },
   }),
 }));
+vi.mock("../../../lib/haptics", () => ({ hapticSelection: () => {}, hapticTap: () => {} }));
 vi.mock("../../keyboard/useSoftKeyboardShowing", () => ({
   useSoftKeyboardShowing: () => mocks.keyboardShowing,
 }));

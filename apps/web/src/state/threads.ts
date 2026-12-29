@@ -15,6 +15,10 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
+import {
+  threadLastUsedTimes,
+  type ThreadLastUsedTimes,
+} from "@t3tools/client-runtime/state/thread-list";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -52,6 +56,17 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
+/** Quiet rows hold through opens, so the last-used order reads its times from the live rows. */
+export const threadLastUsedTimesAtom = Atom.make((get) =>
+  threadLastUsedTimes(
+    get(environmentThreadShells.visibleThreadShellsAtom),
+    Option.getOrUndefined(get.self<ThreadLastUsedTimes>()),
+  ),
+).pipe(Atom.withLabel("web-thread-last-used-times"));
+/** Stands in for `threadLastUsedTimesAtom` while the sidebar is in its usual order. */
+export const noLastUsedTimesAtom = Atom.make<ThreadLastUsedTimes | null>(null).pipe(
+  Atom.withLabel("web-thread-last-used-times:none"),
+);
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

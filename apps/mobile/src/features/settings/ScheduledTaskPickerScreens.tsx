@@ -6,7 +6,6 @@ import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import { trimAsciiWhitespace } from "@t3tools/contracts";
 import { refSearchMatches } from "@t3tools/shared/git";
-import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -167,7 +166,6 @@ export function ScheduledTaskBranchPickerRouteScreen() {
       onRefresh={branches.refresh}
       onLoadMore={branches.loadNext}
       onSelect={(branch) => {
-        void Haptics.selectionAsync();
         setEditor((current) =>
           current ? { ...current, draft: { ...current.draft, baseRef: branch.name } } : current,
         );
@@ -266,7 +264,6 @@ export function ScheduledTaskThreadPickerRouteScreen() {
             isFirst={index === 0}
             isLast={index === rows.length - 1}
             onPress={() => {
-              void Haptics.selectionAsync();
               if (item.id !== threadId) {
                 setEditor((current) =>
                   current

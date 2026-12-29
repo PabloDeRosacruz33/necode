@@ -4,6 +4,7 @@ import { Pressable } from "react-native";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { AppText } from "./AppText";
 import { cn } from "../../lib/cn";
+import { hapticTap } from "../../lib/haptics";
 
 export interface ButtonProps {
   readonly label: string;
@@ -38,7 +39,10 @@ export function Button(props: ButtonProps) {
       accessibilityHint={props.accessibilityHint}
       accessibilityState={{ disabled, busy: Boolean(props.loading) }}
       disabled={disabled}
-      onPress={props.onPress}
+      onPress={() => {
+        if (props.tone !== "text") hapticTap();
+        props.onPress();
+      }}
       className={cn(
         "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
         props.size === "compact" ? "min-h-10 px-5" : "min-h-[44px] px-6 android:min-h-[48px]",

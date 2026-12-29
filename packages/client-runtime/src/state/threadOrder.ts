@@ -4,7 +4,9 @@ import { mFallback, msg, type M } from "gt-i18n";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import {
+  activeOrderKeyAt,
   activeSortKeys,
+  type ActiveOrder,
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
@@ -140,9 +142,10 @@ function sortKeys(
   rows: readonly OrderRow[],
   section: PendingThreadOrder["section"],
   context: readonly OrderRow[] = rows,
+  activeOrder?: ActiveOrder<OrderRow>,
 ): ReadonlyMap<OrderRow, string | null> {
   return section === "active"
-    ? activeSortKeys(rows, undefined, context)
+    ? activeSortKeys(rows, activeOrder, context)
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
@@ -151,6 +154,8 @@ export function createThreadMovePlanner(input: {
   readonly allThreads?: readonly OrderRow[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** The order `ordered` lists Active in, when it is not the saved one. */
+  readonly activeOrder?: ActiveOrder<OrderRow> | undefined;
 }) {
   const orderedIds = input.ordered.map(rowId);
   // Hidden rows keep their stored key: only stored keys can collide with a write.
@@ -158,7 +163,7 @@ export function createThreadMovePlanner(input: {
     ...(input.allThreads ?? input.ordered).map(
       (row) => [rowId(row), storedKey(row, input.section)] as const,
     ),
-    ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
+    ...[...sortKeys(input.ordered, input.section, input.allThreads, input.activeOrder)].map(
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
@@ -173,7 +178,17 @@ export function createThreadMovePlanner(input: {
     if (step === null) return null;
     const nextIds = threadOrderAfterMove(orderedIds, step.movedId, step.destination);
     if (nextIds === null) return null;
-    const assignments = planPinnedReorder({ orderedIds: nextIds, keysById, movedId: step.movedId });
+    const assignments = planPinnedReorder({
+      orderedIds: nextIds,
+      keysById,
+      movedId: step.movedId,
+      // A key above every return would hold the top against threads that return later.
+      topKey:
+        input.section === "active" && input.activeOrder
+          ? // oxlint-disable-next-line effecttsgo/global-date -- Order keys use wall-clock time outside an Effect runtime.
+            activeOrderKeyAt(Date.now())
+          : null,
+    });
     return assignments === null ||
       assignments.length === 0 ||
       assignments.some((assignment) => !writableIds.has(assignment.id))

@@ -378,12 +378,20 @@ it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts bec
     canMoveDown: false,
   });
 
-  // First 10 hosts have no pinned rows: becoming ready keeps layout, items, presets, and provider resolver identical.
+  // First 10 hosts have no pinned rows: becoming ready keeps layout, presets, and provider resolver identical, and only lets their rows be dragged.
   for (let index = 0; index < 10; index += 1) {
     await act(async () => registry.set(connectedAtom, hostIds.slice(0, index + 1)));
     const current = seen.at(-1)!;
     expect(current.list.layout).toBe(initial.list.layout);
-    expect(current.list.items).toBe(initial.list.items);
+    expect(current.list.items).toEqual(
+      initial.list.items.map((item) =>
+        item.type === "v2-thread" &&
+        !item.item.pinned &&
+        hostIds.slice(0, index + 1).includes(item.item.thread.environmentId)
+          ? { ...item, dragSupported: true }
+          : item,
+      ),
+    );
     expect(current.list.olderSettledShelf.unloadedCount).toBe(
       initial.list.olderSettledShelf.unloadedCount,
     );

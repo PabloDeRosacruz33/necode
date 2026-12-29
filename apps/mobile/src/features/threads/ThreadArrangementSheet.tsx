@@ -19,6 +19,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { hapticLift, hapticSelection } from "../../lib/haptics";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -235,7 +236,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
     );
     return {
-      pinned,
+      pinned: lastUsedAt !== null ? sortThreadsByLastUsed(pinned, lastUsedAt) : pinned,
       active:
         lastUsedAt !== null
           ? sortThreadsByLastUsed(active, lastUsedAt)
@@ -262,6 +263,11 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const visibleSettled = listedSettled.slice(0, settledVisibleCount);
   const settledCount = sections.settled.length + olderSettledShelf.unloadedCount(threads);
   const activeAutoSorted = workingShelfEnabled || boringSidebarEnabled || sortByLastUsed;
+  // A section that orders itself takes a thread from another section, never a position.
+  const autoSorted = useMemo(
+    () => ({ pinned: sortByLastUsed, active: activeAutoSorted }),
+    [sortByLastUsed, activeAutoSorted],
+  );
   const planners = useMemo(() => {
     const planner = (section: "pinned" | "active") =>
       createThreadMovePlanner({
@@ -269,14 +275,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
         allThreads: threads,
         section,
         reorderableEnvironmentIds:
-          section === "pinned"
-            ? listEnvironments.pinReorderEnvironmentIds
-            : activeAutoSorted
-              ? new Set()
+          sortByLastUsed || (section === "active" && activeAutoSorted)
+            ? new Set()
+            : section === "pinned"
+              ? listEnvironments.pinReorderEnvironmentIds
               : listEnvironments.activeReorderEnvironmentIds,
       });
     return { pinned: planner("pinned"), active: planner("active") };
-  }, [sections, threads, listEnvironments, activeAutoSorted]);
+  }, [sections, threads, listEnvironments, activeAutoSorted, sortByLastUsed]);
   const rows = useMemo(() => {
     const result: Row[] = [];
     let offset = 0;
@@ -302,9 +308,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const frame = useRef<number | null>(null);
   const [preview, setPreview] = useState<Drag | null>(null);
   const [translateY] = useState(() => new Animated.Value(0));
-  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted });
+  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted, autoSorted });
   // oxlint-disable-next-line react/refs -- The autoscroll rAF loop started at drag start reads the current rows and planners on every frame.
-  latest.current = { rows, planners, configs, moveThread, activeAutoSorted };
+  latest.current = { rows, planners, configs, moveThread, activeAutoSorted, autoSorted };
 
   function stop() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -354,10 +360,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
         placement:
           !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
       };
-      if (
-        target.section === "settled" ||
-        (target.section === "active" && latest.current.activeAutoSorted)
-      ) {
+      if (target.section === "settled" || latest.current.autoSorted[target.section]) {
         if (
           current.sourceSection !== target.section &&
           latest.current.configs.has(current.thread.environmentId)
@@ -371,12 +374,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       current.destination?.section !== destination?.section ||
       current.destination?.placement !== destination?.placement
     ) {
+      if (destination) hapticSelection();
       current.destination = destination;
       setPreview({ ...current });
     }
   }
   function start(row: Row) {
     if (!row.thread || preview !== null) return;
+    hapticLift();
     drag.current = {
       orderVersion,
       sourceSection: row.section,
@@ -474,6 +479,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                     planners,
                     configs,
                     activeAutoSorted,
+                    autoSorted,
                   }}
                   // Rows hold their drag gesture, so each keeps its own view.
                   recycleItems={false}
@@ -498,7 +504,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                           if (section === item.section) return [];
                           const label = threadDragAction(item.section, section, m);
                           if (!label) return [];
-                          if (section === "settled" || (section === "active" && activeAutoSorted))
+                          if (section === "settled" || autoSorted[section])
                             return configLoaded ? [{ name: section, label }] : [];
                           if (
                             ((section === "pinned" || thread.pinnedAt != null) && !configLoaded) ||

@@ -11,6 +11,7 @@ import { segmentedControlColors } from "./segmentedControlColors";
 import { AppText } from "./AppText";
 import { useControlTheme } from "./useControlTheme";
 import type { SegmentedControlProps } from "./SegmentedControl.types";
+import { hapticSelection } from "../../lib/haptics";
 
 export type { SegmentedControlProps } from "./SegmentedControl.types";
 
@@ -71,7 +72,10 @@ export function SegmentedControl<Value extends string | number>(
               accessibilityRole={props.role ?? "button"}
               accessibilityLabel={option.accessibilityLabel ?? option.label}
               accessibilityState={{ selected }}
-              onPress={() => props.onSelect(option.value)}
+              onPress={() => {
+                hapticSelection();
+                props.onSelect(option.value);
+              }}
               className="flex-1 items-center justify-center rounded-full px-2 py-1 active:opacity-70"
               style={{ minHeight: minHeight - 6 }}
             >

@@ -236,6 +236,8 @@ export interface FakeThread {
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
+  /** When the user last opened the thread, in epoch milliseconds. */
+  readonly openedAt?: number;
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
@@ -330,6 +332,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.openedAt === undefined
+      ? {}
+      : { opens: { score: 1, openedAt: thread.openedAt, picks: [] } }),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }

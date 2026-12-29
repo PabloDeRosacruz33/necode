@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { ThreadMoveDestination } from "../threads/threadOrder";
+import type { OrderRow, ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
@@ -15,7 +15,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
-import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import { type ActiveOrder, pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
@@ -56,6 +56,12 @@ function environmentSupportsAutoSettleOptOut(
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
       .threadAutoSettleOptOut === true
   );
+}
+
+export interface ThreadMoveOptions {
+  readonly skipActiveReorder?: boolean;
+  /** The order the list shows Active in, when it is not the saved one. */
+  readonly activeOrder?: ActiveOrder<EnvironmentThreadShell> | undefined;
 }
 
 type ThreadListAction = "archive" | "unarchive" | "delete" | "settle" | "unsettle";
@@ -284,7 +290,7 @@ export function useThreadListActions(): {
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: ThreadMoveOptions,
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -823,7 +829,7 @@ export function useThreadListActions(): {
   const moveThread = async (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: ThreadMoveOptions,
   ) => {
     if (!checkThreadOperationPermission(thread, m(msg("Could not move thread")))) return false;
     if (getPendingThreadOrder() !== null || appAtomRegistry.get(threadDropBusyAtom)) return false;
@@ -885,9 +891,11 @@ export function useThreadListActions(): {
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
       settlementEnvironmentIds: new Set(configs.keys()),
       snoozeEnvironmentIds: new Set(configs.keys()),
+      activeOrder: options?.activeOrder,
     });
     const assignments = createThreadMovePlanner({
       allThreads: shells,
+      activeOrder: options?.activeOrder as ActiveOrder<OrderRow> | undefined,
       ordered,
       section,
       reorderableEnvironmentIds: new Set(

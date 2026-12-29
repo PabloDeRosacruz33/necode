@@ -37,15 +37,20 @@ const storageKey = "t3code:thread-search-history:v1";
 
 // Mounts the whole app on the second thread with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
-async function openSearchApp(history: ReadonlyArray<string> = []) {
+async function openSearchApp(
+  history: ReadonlyArray<string> = [],
+  settings: Partial<typeof DEFAULT_CLIENT_SETTINGS> = {},
+  threads = [first, second],
+) {
   await using stack = new AsyncDisposableStack();
   const searchHistory = useSearchQueryHistoryStore.getState();
   searchHistory.clear();
   for (const query of history) searchHistory.remember(query);
-  stack.use(installFakeEnvironment([first, second]));
+  stack.use(installFakeEnvironment(threads));
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    ...settings,
   });
   stack.use(
     vi
@@ -65,6 +70,7 @@ async function openSearchApp(history: ReadonlyArray<string> = []) {
   return {
     app: stack.move(),
     router,
+    sort: screen.getByRole("button", { name: "Sort threads" }),
     search: screen.getByRole("combobox", { name: "Search threads" }),
     results: screen.getByRole("listbox", { name: "Thread search results" }),
     recent: screen.getByRole("button", { name: "Recent searches" }),
@@ -171,3 +177,42 @@ it("widens the header icon buttons' touch targets without covering each other", 
   const edge = projects.getBoundingClientRect();
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });
+
+it.each([
+  { newest: "sorted-a", boringSidebarEnabled: false },
+  { newest: "sorted-b", boringSidebarEnabled: false },
+  { newest: "sorted-a", boringSidebarEnabled: true },
+  { newest: "sorted-b", boringSidebarEnabled: true },
+])(
+  "orders the whole list by last use, with no search: $newest, folders $boringSidebarEnabled",
+  async ({ newest, boringSidebarEnabled }) => {
+    localStorage.removeItem("t3code:sidebar:thread-sort");
+    const sorted = ["sorted-a", "sorted-b"].map((name) => ({
+      ...threadWithHistory(name, 1),
+      openedAt: Date.UTC(2026, 5, name === newest ? 2 : 1),
+    }));
+    // The app opens on `second`, which was never opened before, so it lists last.
+    const { app, sort } = await openSearchApp([], { boringSidebarEnabled }, [...sorted, second]);
+    await using _app = app;
+    const listed = () =>
+      [...document.querySelectorAll("[data-thread-item]")].map(
+        (row) => /sorted-[ab]|search-second/.exec(row.textContent ?? "")?.[0],
+      );
+    await vi.waitFor(() => expect(listed()).toHaveLength(3));
+    const usual = listed();
+
+    await sort.click();
+    await page.getByRole("menuitemradio", { name: "Last used" }).click();
+    await vi.waitFor(() =>
+      expect(listed()).toEqual([
+        newest,
+        newest === "sorted-a" ? "sorted-b" : "sorted-a",
+        "search-second",
+      ]),
+    );
+
+    await sort.click();
+    await page.getByRole("menuitemradio", { name: "Usual order" }).click();
+    await vi.waitFor(() => expect(listed()).toEqual(usual));
+  },
+);

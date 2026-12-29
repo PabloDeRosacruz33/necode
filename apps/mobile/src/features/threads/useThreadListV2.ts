@@ -104,7 +104,6 @@ function visibleReorderSupportMask(
   items: ReadonlyArray<ThreadListV2Item>,
   pinReorderEnvironmentIds: ReadonlySet<EnvironmentId>,
   activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>,
-  workingShelfEnabled: boolean,
 ): string {
   let mask = "";
   let hasReorderable = false;
@@ -113,7 +112,7 @@ function visibleReorderSupportMask(
       !item.snoozed &&
       (item.pinned
         ? pinReorderEnvironmentIds.has(item.thread.environmentId)
-        : !workingShelfEnabled && activeReorderEnvironmentIds.has(item.thread.environmentId));
+        : activeReorderEnvironmentIds.has(item.thread.environmentId));
     if (supported) {
       mask += "1";
       hasReorderable = true;
@@ -216,15 +215,17 @@ export function useThreadListV2(input: {
   // Section order does not depend on reorder permissions, so host readiness updates skip re-sorting.
   const orderedReorderSections = useMemo(
     () => ({
-      pinned: getThreadListV2OrderedSection({
-        threads,
-        section: "pinned",
-        pendingOrder: input.pendingOrder,
-        now: layoutTime,
-        settlementEnvironmentIds: input.settlementEnvironmentIds,
-        snoozeEnvironmentIds: input.snoozeEnvironmentIds,
-        queuedThreadKeys: input.queuedThreadKeys,
-      }),
+      pinned: sortByLastUsed
+        ? []
+        : getThreadListV2OrderedSection({
+            threads,
+            section: "pinned",
+            pendingOrder: input.pendingOrder,
+            now: layoutTime,
+            settlementEnvironmentIds: input.settlementEnvironmentIds,
+            snoozeEnvironmentIds: input.snoozeEnvironmentIds,
+            queuedThreadKeys: input.queuedThreadKeys,
+          }),
       active: activeReorderDisabled
         ? []
         : getThreadListV2OrderedSection({
@@ -245,6 +246,7 @@ export function useThreadListV2(input: {
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       activeReorderDisabled,
+      sortByLastUsed,
     ],
   );
   const pinnedReorderMask =
@@ -396,9 +398,10 @@ export function useThreadListV2(input: {
   }, [input.projectRefs, input.searchQuery, input.pendingTasks, input.environmentId]);
   const visibleReorderMask = visibleReorderSupportMask(
     layout.items,
-    input.pinReorderEnvironmentIds,
-    input.activeReorderEnvironmentIds,
-    activeReorderDisabled,
+    sortByLastUsed ? EMPTY_ENVIRONMENT_IDS : input.pinReorderEnvironmentIds,
+    sortByLastUsed || projectFolders !== null
+      ? EMPTY_ENVIRONMENT_IDS
+      : input.activeReorderEnvironmentIds,
   );
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(

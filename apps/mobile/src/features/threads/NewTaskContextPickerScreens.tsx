@@ -318,7 +318,6 @@ export function NewTaskBranchPickerRouteScreen() {
       return;
     }
     selectingBranchNameRef.current = branch.name;
-    void Haptics.selectionAsync();
 
     const project = flow.selectedProject;
     if (!project) {
@@ -404,7 +403,6 @@ export function NewTaskRepositoriesPickerRouteScreen() {
   const selected = new Set(selection.selected);
   const toggle = (repositoryPath: string) => {
     if (choices === null) return;
-    void Haptics.selectionAsync();
     flow.setWorktreeRepositories(
       choices.flatMap((choice) =>
         (choice.repositoryPath === repositoryPath) !== selected.has(choice.repositoryPath)

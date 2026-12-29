@@ -193,7 +193,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
-  /** Sort active threads by these times of last use; see `threadLastUsedTimes`. */
+  /** Sort pinned and active threads by these times of last use; see `threadLastUsedTimes`. */
   readonly activeLastUsedAt?: ThreadLastUsedTimes | null | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
@@ -315,7 +315,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   placePinnedGroups(pinned, active);
-  const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
+  const pinnedThreads = adjacentGroupMembers(
+    input.activeLastUsedAt
+      ? sortThreadsByLastUsed(pinned, input.activeLastUsedAt)
+      : sortPinnedThreadsByOrderKey(pinned),
+  );
   const activeThreads = adjacentGroupMembers(
     input.activeLastUsedAt
       ? sortThreadsByLastUsed(active, input.activeLastUsedAt)

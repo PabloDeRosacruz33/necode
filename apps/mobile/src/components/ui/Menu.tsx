@@ -1,11 +1,13 @@
-import { MenuView } from "@react-native-menu/menu";
+import { MenuView, type MenuComponentRef } from "@react-native-menu/menu";
 import {
   cloneElement,
   isValidElement,
+  useImperativeHandle,
   useMemo,
   useRef,
   type ComponentProps,
   type ReactElement,
+  type Ref,
 } from "react";
 import type { ColorValue, PressableProps } from "react-native";
 import { withUniwind } from "uniwind";
@@ -18,10 +20,12 @@ const ThemedMenuView = withUniwind(
   function NativeMenuView({
     iconColor,
     destructiveIconColor,
+    nativeRef,
     ...props
   }: ComponentProps<typeof MenuView> & {
     readonly iconColor?: ColorValue;
     readonly destructiveIconColor?: ColorValue;
+    readonly nativeRef?: Ref<MenuComponentRef>;
   }) {
     const actions = useMemo(
       () =>
@@ -31,7 +35,7 @@ const ThemedMenuView = withUniwind(
         }),
       [props.actions, iconColor, destructiveIconColor],
     );
-    return <MenuView {...props} actions={actions} />;
+    return <MenuView {...props} ref={nativeRef} actions={actions} />;
   },
   {
     iconColor: { fromClassName: "iconColorClassName", styleProperty: "accentColor" },
@@ -48,7 +52,10 @@ export function Menu(props: MenuProps) {
   const menuPress = useRef({ isPreparing: false, isOpen: false, suppressPress: false });
   const pendingPress = useRef<(() => void) | null>(null);
 
-  const { className: _className, ...menuProps } = props;
+  const nativeRef = useRef<MenuComponentRef>(null);
+  useImperativeHandle(props.menuRef, () => ({ open: () => nativeRef.current?.show() }), []);
+
+  const { className: _className, menuRef: _menuRef, ...menuProps } = props;
   let children = menuProps.children;
   if (props.shouldOpenOnLongPress && isValidElement(children)) {
     const child = children as ReactElement<Pick<PressableProps, "onTouchStart" | "onPress">>;
@@ -110,6 +117,7 @@ export function Menu(props: MenuProps) {
   return (
     <ThemedMenuView
       {...menuProps}
+      nativeRef={nativeRef}
       iconColorClassName="accent-icon"
       destructiveIconColorClassName="accent-danger-foreground"
       themeVariant={isDarkMode ? "dark" : "light"}

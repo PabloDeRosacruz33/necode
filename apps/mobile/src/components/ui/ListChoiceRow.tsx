@@ -7,6 +7,7 @@ import { SymbolView } from "./AppSymbol";
 import { ListRowLayout } from "./ListRowLayout";
 import { RadioIndicator } from "./RadioIndicator";
 import { RowPressable } from "./RowPressable";
+import { hapticSelection } from "../../lib/haptics";
 
 export function ListChoiceRow(props: {
   readonly label: string;
@@ -26,7 +27,10 @@ export function ListChoiceRow(props: {
       accessibilityHint={props.description}
       accessibilityState={{ checked: props.selected, disabled: Boolean(props.disabled) }}
       disabled={props.disabled}
-      onPress={props.onPress}
+      onPress={() => {
+        hapticSelection();
+        props.onPress();
+      }}
       android_ripple={{ color: rippleStyle.backgroundColor }}
       unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
       // Like UIKit and Material lists, only the checkmark or radio marks the selected row.

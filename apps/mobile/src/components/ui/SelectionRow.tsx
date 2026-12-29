@@ -5,6 +5,7 @@ import { cn } from "../../lib/cn";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
 import { NavigationRow } from "./NavigationRow";
+import { hapticSelection } from "../../lib/haptics";
 
 /** A picker row in a grouped list; the first and last rows round the group's corners. */
 export function SelectionRow(props: {
@@ -22,6 +23,10 @@ export function SelectionRow(props: {
   readonly title: string;
 }) {
   const role = props.role ?? "radio";
+  const onPress = () => {
+    hapticSelection();
+    props.onPress();
+  };
   const row =
     Platform.OS === "android" ? (
       <NavigationRow
@@ -43,7 +48,7 @@ export function SelectionRow(props: {
         accessibilityRole={role}
         accessibilityState={{ checked: props.selected }}
         disabled={props.disabled}
-        onPress={props.onPress}
+        onPress={onPress}
       />
     ) : (
       <Pressable
@@ -55,7 +60,7 @@ export function SelectionRow(props: {
           !props.isLast && "border-b border-border-subtle",
         )}
         disabled={props.disabled}
-        onPress={props.onPress}
+        onPress={onPress}
         style={{ opacity: props.disabled ? 0.45 : 1 }}
       >
         {props.icon ? (

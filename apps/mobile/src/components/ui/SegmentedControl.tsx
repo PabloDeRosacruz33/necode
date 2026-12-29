@@ -5,6 +5,7 @@ import { SegmentedControl as FlatSegmentedControl } from "./SegmentedControl.sha
 import { segmentedControlColors } from "./segmentedControlColors";
 import { useControlTheme } from "./useControlTheme";
 import type { SegmentedControlProps } from "./SegmentedControl.types";
+import { hapticSelection } from "../../lib/haptics";
 
 export type { SegmentedControlProps } from "./SegmentedControl.types";
 
@@ -46,7 +47,9 @@ export function SegmentedControl<Value extends string | number>(
         appearance={colorScheme}
         onSelectionChange={({ nativeEvent }) => {
           const option = props.options[nativeEvent.index];
-          if (option) props.onSelect(option.value);
+          if (!option) return;
+          hapticSelection();
+          props.onSelect(option.value);
         }}
         style={{ height: props.size === "compact" ? 32 : 36 }}
       />
