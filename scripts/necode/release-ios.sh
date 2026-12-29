@@ -63,7 +63,9 @@ cat >"$WORK/ExportOptions.plist" <<PLIST
 </dict></plist>
 PLIST
 
-xcodebuild -exportArchive -archivePath "$WORK/Necode.xcarchive" \
+# Xcode packages with Apple's rsync, which looks up its other half on PATH;
+# Homebrew's rsync rejects its options and the export dies with "Copy failed".
+PATH="/usr/bin:$PATH" xcodebuild -exportArchive -archivePath "$WORK/Necode.xcarchive" \
   -exportOptionsPlist "$WORK/ExportOptions.plist" -exportPath "$WORK/export" "${AUTH[@]}" -quiet
 
 # The build folder and the generated native project take gigabytes; prebuild --clean makes the
