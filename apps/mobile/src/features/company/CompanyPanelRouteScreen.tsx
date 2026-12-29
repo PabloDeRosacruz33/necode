@@ -65,11 +65,13 @@ import type {
   CompanyPanelThreadActivity,
   EnvironmentId,
 } from "@t3tools/contracts";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { createContext, use, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, PanResponder, Pressable, ScrollView, TextInput, View } from "react-native";
 import Svg, { Circle, Line, Polyline, Text as SvgText } from "react-native-svg";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { TwoColumns } from "../../components/ui/TwoColumns";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { companyPanelEnvironment } from "../../state/companyPanel";
 import { useEnvironmentQuery } from "../../state/query";
@@ -194,7 +196,7 @@ function CostBars({ costs }: { costs: CompanyPanelCostsFile }) {
   const color = (name: string) => PART_COLORS[names.indexOf(name) % PART_COLORS.length];
   return (
     <View className="mt-2">
-      <View className="h-32 flex-row items-end gap-2">
+      <View className="h-32 flex-row items-end gap-1">
         {costs.perPerson.map((point) => (
           <View key={point.date} className="h-full min-w-0 flex-1 justify-end">
             <Text className="mb-0.5 text-center text-2xs text-foreground">
@@ -510,7 +512,7 @@ function JobsLog({ tests }: { tests: CompanyPanelTestsFile }) {
               style={{ backgroundColor: TONE_COLOR[entry.tone] }}
             />
             <Text
-              className={`text-2xs ${kind === entry.kind ? "text-background" : "text-foreground-muted"}`}
+              className={`text-2xs ${kind === entry.kind ? "text-screen" : "text-foreground-muted"}`}
             >
               {entry.label} · {tally[entry.kind]}
             </Text>
@@ -2003,13 +2005,25 @@ function HomeTab(props: {
   const costs = snapshot.costs.status === "ok" ? snapshot.costs.data : null;
   return (
     <View className="gap-4">
-      <DecisionsBlock snapshot={snapshot} busy={props.busy} onAnswer={props.onAnswer} />
-      <CostBlock snapshot={snapshot} />
-      <Block title="Simulador de coste">{costs ? <Simulator costs={costs} /> : <NoData />}</Block>
-      <PlansBlock snapshot={snapshot} />
-      <ThreadsBlock snapshot={snapshot} />
-      <DatabaseBlock snapshot={snapshot} />
-      <TestsAndErrorsBlock snapshot={snapshot} />
+      <TwoColumns
+        first={
+          <>
+            <DecisionsBlock snapshot={snapshot} busy={props.busy} onAnswer={props.onAnswer} />
+            <CostBlock snapshot={snapshot} />
+            <Block title="Simulador de coste">
+              {costs ? <Simulator costs={costs} /> : <NoData />}
+            </Block>
+            <PlansBlock snapshot={snapshot} />
+          </>
+        }
+        second={
+          <>
+            <ThreadsBlock snapshot={snapshot} />
+            <DatabaseBlock snapshot={snapshot} />
+            <TestsAndErrorsBlock snapshot={snapshot} />
+          </>
+        }
+      />
       <SystemStrip snapshot={snapshot} />
     </View>
   );
@@ -2047,46 +2061,54 @@ function CostsTab({ snapshot }: { snapshot: CompanyPanelSnapshot }) {
   const costs = snapshot.costs.data;
   const max = Math.max(...(costs.spendLast30Days ?? []).map((day) => day.amount), 1);
   return (
-    <View className="gap-2">
-      <Tile>
-        <Label>
-          Coste por persona · regla D205 · {costs.daysPerMonth} días
-          <Stale kind="costs" section={snapshot.costs} />
-        </Label>
-        <CostSummary costs={costs} />
-        <CostBars costs={costs} />
-      </Tile>
-      <Tile>
-        <Label>De qué está hecho</Label>
-        <View className="mt-2">
-          <CostParts costs={costs} />
-        </View>
-      </Tile>
-      <Tile>
-        <Label>¿Y si…? · simulador de coste</Label>
-        <Simulator costs={costs} />
-      </Tile>
-      <Tile>
-        <Label>Gasto real, últimos 30 días</Label>
-        <Sub>Es lo que se ha gastado de verdad. No es el coste por persona.</Sub>
-        {costs.spendLast30Days ? (
-          <View className="mt-2 h-24 flex-row items-end gap-0.5">
-            {costs.spendLast30Days.map((day) => (
-              <View
-                key={day.date}
-                className="flex-1 rounded-t-xs"
-                style={{
-                  height: `${Math.max((day.amount / max) * 100, 2)}%`,
-                  backgroundColor: BLUE,
-                }}
-              />
-            ))}
-          </View>
-        ) : (
-          <NoData what="gasto de 30 días" />
-        )}
-      </Tile>
-    </View>
+    <TwoColumns
+      first={
+        <>
+          <Tile>
+            <Label>
+              Coste por persona · regla D205 · {costs.daysPerMonth} días
+              <Stale kind="costs" section={snapshot.costs} />
+            </Label>
+            <CostSummary costs={costs} />
+            <CostBars costs={costs} />
+          </Tile>
+          <Tile>
+            <Label>De qué está hecho</Label>
+            <View className="mt-2">
+              <CostParts costs={costs} />
+            </View>
+          </Tile>
+        </>
+      }
+      second={
+        <>
+          <Tile>
+            <Label>¿Y si…? · simulador de coste</Label>
+            <Simulator costs={costs} />
+          </Tile>
+          <Tile>
+            <Label>Gasto real, últimos 30 días</Label>
+            <Sub>Es lo que se ha gastado de verdad. No es el coste por persona.</Sub>
+            {costs.spendLast30Days ? (
+              <View className="mt-2 h-24 flex-row items-end gap-0.5">
+                {costs.spendLast30Days.map((day) => (
+                  <View
+                    key={day.date}
+                    className="flex-1 rounded-t-xs"
+                    style={{
+                      height: `${Math.max((day.amount / max) * 100, 2)}%`,
+                      backgroundColor: BLUE,
+                    }}
+                  />
+                ))}
+              </View>
+            ) : (
+              <NoData what="gasto de 30 días" />
+            )}
+          </Tile>
+        </>
+      }
+    />
   );
 }
 
@@ -2094,42 +2116,50 @@ function HealthTab({ snapshot }: { snapshot: CompanyPanelSnapshot }) {
   const health = snapshot.health.status === "ok" ? snapshot.health.data : null;
   const tests = snapshot.tests.status === "ok" ? snapshot.tests.data : null;
   return (
-    <View className="gap-2">
-      <Tile detail={health ? <SystemDetails health={health} /> : undefined}>
-        <Label>
-          Versiones y salud del sistema
-          <Stale kind="health" section={snapshot.health} />
-        </Label>
-        {health ? (
-          <VersionsAndHealth health={health} />
-        ) : (
-          <NoData broken={snapshot.health.status === "invalid"} />
-        )}
-      </Tile>
-      <Tile detail={health ? <ErrorDays health={health} /> : undefined}>
-        <Label>
-          Errores, último mes
-          <Stale kind="health" section={snapshot.health} />
-        </Label>
-        {health ? <ErrorHeat health={health} /> : <NoData />}
-      </Tile>
-      <Tile>
-        <Label>
-          Pruebas reales y registro de encargos
-          <Stale kind="tests" section={snapshot.tests} />
-        </Label>
-        {tests ? (
-          <>
-            <TestsLine tests={tests} />
-            <View className="mt-2">
-              <JobsLog tests={tests} />
-            </View>
-          </>
-        ) : (
-          <NoData broken={snapshot.tests.status === "invalid"} />
-        )}
-      </Tile>
-    </View>
+    <TwoColumns
+      first={
+        <>
+          <Tile detail={health ? <SystemDetails health={health} /> : undefined}>
+            <Label>
+              Versiones y salud del sistema
+              <Stale kind="health" section={snapshot.health} />
+            </Label>
+            {health ? (
+              <VersionsAndHealth health={health} />
+            ) : (
+              <NoData broken={snapshot.health.status === "invalid"} />
+            )}
+          </Tile>
+          <Tile detail={health ? <ErrorDays health={health} /> : undefined}>
+            <Label>
+              Errores, último mes
+              <Stale kind="health" section={snapshot.health} />
+            </Label>
+            {health ? <ErrorHeat health={health} /> : <NoData />}
+          </Tile>
+        </>
+      }
+      second={
+        <>
+          <Tile>
+            <Label>
+              Pruebas reales y registro de encargos
+              <Stale kind="tests" section={snapshot.tests} />
+            </Label>
+            {tests ? (
+              <>
+                <TestsLine tests={tests} />
+                <View className="mt-2">
+                  <JobsLog tests={tests} />
+                </View>
+              </>
+            ) : (
+              <NoData broken={snapshot.tests.status === "invalid"} />
+            )}
+          </Tile>
+        </>
+      }
+    />
   );
 }
 
@@ -2140,10 +2170,14 @@ const TABS: ReadonlyArray<{ readonly id: Tab; readonly label: string }> = [
   { id: "health", label: "Salud" },
 ];
 
-function EnvironmentPanel({ environmentId }: { environmentId: EnvironmentId }) {
+function EnvironmentPanel(props: {
+  readonly environmentId: EnvironmentId;
+  readonly tab: Tab;
+  readonly setTab: (tab: Tab) => void;
+}) {
+  const { environmentId, tab, setTab } = props;
   const query = useEnvironmentQuery(companyPanelEnvironment.snapshot({ environmentId, input: {} }));
   const answerCommand = useAtomCommand(companyPanelEnvironment.answer, "Contestar la decisión");
-  const [tab, setTab] = useState<Tab>("home");
   const [busy, setBusy] = useState(false);
   const { refresh } = query;
 
@@ -2174,7 +2208,7 @@ function EnvironmentPanel({ environmentId }: { environmentId: EnvironmentId }) {
               className={`rounded-full px-3 py-1.5 ${tab === item.id ? "bg-foreground" : "bg-subtle"}`}
             >
               <Text
-                className={`text-sm ${tab === item.id ? "text-background" : "text-foreground-muted"}`}
+                className={`text-sm ${tab === item.id ? "text-screen" : "text-foreground-muted"}`}
               >
                 {item.label}
                 {item.id === "decisions" && snapshot
@@ -2202,7 +2236,10 @@ function EnvironmentPanel({ environmentId }: { environmentId: EnvironmentId }) {
   );
 }
 
-export function CompanyPanelRouteScreen() {
+export function CompanyPanelRouteScreen(
+  props: StaticScreenProps<{ readonly tab?: Tab } | undefined>,
+) {
+  const navigation = useNavigation();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const connections = Object.values(savedConnectionsById);
   const [selected, setSelected] = useState<EnvironmentId | null>(null);
@@ -2229,7 +2266,13 @@ export function CompanyPanelRouteScreen() {
       {environmentId === null ? (
         <NoData what="sin servidor conectado" />
       ) : (
-        <EnvironmentPanel key={environmentId} environmentId={environmentId} />
+        <EnvironmentPanel
+          key={environmentId}
+          environmentId={environmentId}
+          // Folding a Duo mounts this screen again, so the open tab lives in the route.
+          tab={props.route.params?.tab ?? "home"}
+          setTab={(tab) => navigation.setParams({ tab })}
+        />
       )}
     </ScrollView>
   );

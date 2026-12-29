@@ -259,6 +259,7 @@ export function GitMergeTaskSheet(
     <GitTaskSheetFrame
       title={`Fusionar en ${targetRef}`}
       description={`${branch} entra en ${targetRef} sin cambiar de rama en ninguna carpeta.`}
+      busy={step.kind === "publishing" || step.kind === "continuing"}
     >
       {step.kind === "preparing" ||
       step.kind === "publishing" ||

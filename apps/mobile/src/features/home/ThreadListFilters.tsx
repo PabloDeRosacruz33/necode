@@ -1,7 +1,8 @@
 import { useGT } from "gt-react-native";
-import { Pressable, ScrollView } from "react-native";
+import { Pressable } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
+import { FilterStrip } from "../../components/ui/FilterStrip";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -31,10 +32,8 @@ export function ThreadListFilters(props: {
     (project) => project.key === props.selectedProjectKey,
   );
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={{ marginHorizontal: -props.gutter, overflow: "visible" }}
+    <FilterStrip
+      gutter={props.gutter}
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
     >
       <ListFilterMenu
@@ -116,6 +115,6 @@ export function ThreadListFilters(props: {
           onPress={props.onToggleSelectionMode}
         />
       ) : null}
-    </ScrollView>
+    </FilterStrip>
   );
 }

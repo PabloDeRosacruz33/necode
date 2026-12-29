@@ -23,7 +23,7 @@ import type {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Keyboard, Platform, ScrollView, View } from "react-native";
+import { Keyboard, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useNavigation } from "@react-navigation/native";
@@ -32,6 +32,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { FilterStrip } from "../../components/ui/FilterStrip";
 import { usePaneRole } from "../../components/ui/Pane";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { useContentTopInset } from "../../components/ui/useBarInset";
@@ -368,10 +369,7 @@ export function IssuesScreen(
         ListHeaderComponentStyle={{ zIndex: 1 }}
         ListHeaderComponent={
           <>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ overflow: "visible" }}
+            <FilterStrip
               contentContainerStyle={
                 sidebar && Platform.OS === "android"
                   ? { ...FILTER_ROW_STYLE, paddingHorizontal: 20 }
@@ -468,7 +466,7 @@ export function IssuesScreen(
                   scrollToTop();
                 }}
               />
-            </ScrollView>
+            </FilterStrip>
             {notices.map((notice) => (
               <Text key={notice} selectable className="px-4 py-1.5 text-sm text-foreground-muted">
                 {notice}

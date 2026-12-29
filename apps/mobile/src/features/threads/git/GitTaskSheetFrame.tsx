@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
-import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../../components/ui/AppBar";
@@ -8,12 +8,15 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { cn } from "../../../lib/cn";
+import { NativeScrollView } from "../../../native/NativeScrollViewMarker";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 
 /** Title, description and scrolling body of the task sheets (continue, duplicate, merge). */
 export function GitTaskSheetFrame(props: {
   readonly title: string;
   readonly description: string;
+  /** iOS: hides the close button while work that must not be cut half-way runs. */
+  readonly busy?: boolean;
   readonly children: ReactNode;
 }) {
   const navigation = useNavigation();
@@ -30,25 +33,25 @@ export function GitTaskSheetFrame(props: {
           options={{ sheetCornerRadius: 28, sheetAllowedDetents: "fitToContents" }}
         />
       ) : null}
-      {Platform.OS === "android" ? (
-        <AppBar title={props.title} hideBottomBorder onClose={() => navigation.goBack()} />
-      ) : null}
+      <AppBar
+        title={props.title}
+        hideBottomBorder
+        onClose={props.busy && Platform.OS === "ios" ? undefined : () => navigation.goBack()}
+      />
       <ScreenContent fitToContents>
-        <ScrollView
+        <NativeScrollView
+          contentInsetAdjustmentBehavior="automatic"
           className="android:shrink android:grow-0 ios:flex-1"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
-          contentContainerClassName="gap-3 android:p-2 ios:px-5 ios:pt-5"
+          contentContainerClassName="gap-3 android:p-2 ios:px-5 ios:pt-2"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
-          {Platform.OS !== "android" ? (
-            <Text className="text-2xl font-t3-bold">{props.title}</Text>
-          ) : null}
           <Text className="text-foreground-secondary text-sm leading-normal android:px-2">
             {props.description}
           </Text>
           {props.children}
-        </ScrollView>
+        </NativeScrollView>
       </ScreenContent>
     </View>
   );

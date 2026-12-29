@@ -1,6 +1,7 @@
 import { msg, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
 import type { ReactNode } from "react";
-import { Platform, ScrollView } from "react-native";
+import { Platform } from "react-native";
+import { FilterStrip } from "../../components/ui/FilterStrip";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
@@ -382,10 +383,7 @@ export function PullRequestListFilters(props: {
   const gt = useGT();
   const m = useMessages();
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={{ overflow: "visible" }}
+    <FilterStrip
       // In the Android sidebar the first pill lines up with the rows' content instead
       // (8dp row margin + 12dp padding).
       contentContainerStyle={
@@ -455,6 +453,6 @@ export function PullRequestListFilters(props: {
         actions={props.filters.authorActions}
         onSelect={select}
       />
-    </ScrollView>
+    </FilterStrip>
   );
 }

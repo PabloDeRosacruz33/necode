@@ -4,8 +4,16 @@
 # their phones install it without asking.
 #
 # Usage: scripts/necode/release-ios.sh
-# Needs: ~/.config/necode/asc.env, Xcode, CocoaPods (brew install cocoapods).
+# Needs: ~/.config/necode/asc.env, Xcode 27.1 or later, CocoaPods (brew install cocoapods).
 set -euo pipefail
+
+# The iPhone Duo only gives the whole screen, and moves the bars to its side, to apps built with the
+# iOS 27.1 SDK. An older Xcode builds without complaint and leaves the black strip.
+SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+if [ "$(printf '27.1\n%s\n' "$SDK" | sort -V | head -1)" != "27.1" ]; then
+  echo "This Xcode has the iOS $SDK SDK and the iPhone Duo needs 27.1 or later. Update Xcode, or set DEVELOPER_DIR to a newer one." >&2
+  exit 1
+fi
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MOBILE="$ROOT/apps/mobile"
@@ -27,11 +35,6 @@ BUILD_NUMBER="$(date -u +%Y%m%d%H%M)"
 echo "Building Necode iOS, build $BUILD_NUMBER"
 
 cd "$MOBILE"
-# Xcode 27.0 ships Swift 6.4 without the iOS 27.1 SwiftUI SDK (`axisBehavior`), so gate it on the
-# iOS 27.1 SwiftUI module version just like patches/@expo__ui@58.0.29.patch does.
-for toolbar in "$ROOT"/node_modules/.pnpm/expo-dev-launcher@*/node_modules/expo-dev-launcher/ios/SwiftUI/Navigation/DevLauncherToolbar.swift; do
-  [ -f "$toolbar" ] && sed -i '' 's/#if os(iOS) && compiler(>=6.4)/#if os(iOS) \&\& canImport(SwiftUI, _version: 8.0.85)/' "$toolbar"
-done
 APP_VARIANT=production EXPO_NO_GIT_STATUS=1 pnpm exec expo prebuild --clean --platform ios >/dev/null
 # Keep the generated native project and its Pods out of Dropbox sync.
 xattr -w com.dropbox.ignored 1 ios 2>/dev/null || true

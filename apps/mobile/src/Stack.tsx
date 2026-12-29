@@ -886,18 +886,18 @@ const RootStackConfig = createWorkspaceStackNavigator({
     GitContinueTask: createNativeStackScreen({
       screen: GitContinueTaskSheet,
       linking: `${THREAD_LINKING_PREFIX}/git/continue-task`,
-      options: sheetRoute({ header: "none", detent: 0.55, maxDetent: 0.92, androidFit: true }),
+      options: sheetRoute({ detent: 0.55, androidFit: true }),
     }),
     GitDuplicateThread: createNativeStackScreen({
       screen: GitDuplicateThreadSheet,
       linking: `${THREAD_LINKING_PREFIX}/git/duplicate`,
-      options: sheetRoute({ header: "none", detent: 0.7, maxDetent: 0.92, androidFit: true }),
+      options: sheetRoute({ detent: 0.7, androidFit: true }),
     }),
     GitMergeTask: createNativeStackScreen({
       screen: GitMergeTaskSheet,
       linking: `${THREAD_LINKING_PREFIX}/git/merge-task`,
       options: {
-        ...sheetRoute({ header: "none", detent: 0.92, androidFit: true }),
+        ...sheetRoute({ detent: "full", androidFit: true }),
         // A merge in progress must not be swiped away half-way.
         gestureEnabled: false,
       },
