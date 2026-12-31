@@ -21,6 +21,7 @@ import {
   PreviewAutomationTimeoutDetail,
   PreviewAutomationUnsupportedClientError,
   PreviewTabId,
+  previewUnconfirmedActionReason,
   type PreviewAutomationError,
   type PreviewAutomationOperation,
   type PreviewAutomationHost,
@@ -680,7 +681,11 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
           ) {
             yield* disconnect(connection.clientId, connection.queue, true);
           }
-          return yield* new PreviewAutomationTimeoutError(requestContext);
+          const reason = previewUnconfirmedActionReason(input.operation);
+          return yield* new PreviewAutomationTimeoutError({
+            ...requestContext,
+            ...(reason === undefined ? {} : { reason }),
+          });
         }),
         onSome: (value) => Effect.succeed(value as A),
       });

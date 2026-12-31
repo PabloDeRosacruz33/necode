@@ -336,6 +336,8 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
+    ...(task.lastRunAt == null ? {} : { lastRunAt: task.lastRunAt }),
+    ...(task.lastRunError == null ? {} : { lastRunError: task.lastRunError }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2353,9 +2355,10 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remote = task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? remote?.status === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2423,8 +2426,8 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: terminal ? task.result : null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
+      hasPendingQuestion: remote !== null && remote.pendingQuestionRequestIds.length > 0,
+      // What it asks permission for is known only in the environment it runs in.
       pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
@@ -3581,6 +3584,7 @@ const make = Effect.gen(function* () {
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
+        const existing = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
@@ -3676,6 +3680,7 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
+              yield* Ref.update(existing, (ids) => [...ids, threadId]);
               // A receipt can appear after target resolution; use the committed thread's selection.
               const resolvedModelSelection = (yield* threadManagement
                 .getThreadRecords(threadId, [])
@@ -3783,6 +3788,24 @@ const make = Effect.gen(function* () {
               } satisfies OrchestratorMcpCreatedThread;
             }),
           { concurrency: 1 },
+        ).pipe(
+          // The threads before the one that failed exist and may be running.
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(existing), (ids) =>
+              Effect.fail(
+                ids.length === 0
+                  ? error
+                  : failure(
+                      error.code,
+                      `${error.message}\nAlready created: ${ids.join(", ")}. ${
+                        input.clientRequestId === undefined
+                          ? "Send only the missing threads in a new call."
+                          : "Repeat the same full call with the same clientRequestId to finish without duplicates. If it fails again, send only the missing threads with a new clientRequestId."
+                      }`,
+                    ),
+              ),
+            ),
+          ),
         );
         return { threads: created };
       },
@@ -4111,22 +4134,24 @@ const make = Effect.gen(function* () {
             (result.run?.delegatedTaskId !== undefined || task.result === null),
         );
       // A child waiting on a question or approval needs an answer, not a wake.
-      const childRequests = ownedTask
+      const pendingRequestIds = result.timedOut
         ? (yield* threadManagement
             .getThreadRecords(input.threadId, ["runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
+            .filter(
+              (request) =>
+                request.status === "pending" && request.responseCapability.type === "live",
+            )
+            .map((request) => request.id)
         : [];
-      const wakesCaller =
-        ownedTask &&
-        !childRequests.some(
-          (request) => request.status === "pending" && request.responseCapability.type === "live",
-        );
+      const wakesCaller = ownedTask && pendingRequestIds.length === 0;
       return {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
+        ...(pendingRequestIds.length === 0 ? {} : { pendingRequestIds }),
         ...(result.resultRun === undefined
           ? {}
           : {

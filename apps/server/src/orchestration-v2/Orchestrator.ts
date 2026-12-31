@@ -1086,6 +1086,9 @@ function legacyPullRequestLink(
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 
+const CHILD_USAGE_LIMIT_NOTE =
+  "The child stopped at its account's usage limit. It may continue by itself, on another account within seconds or after the limit resets; if it does, that result arrives separately under a new task id. Before redoing or delegating this work again, wait a few seconds and use t3_thread_read on the child thread to see whether it is running again.";
+
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
@@ -8756,16 +8759,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    // Necode: the server's own continuation is an account change, which the thread and the model
+    // are told about; the Resume button carries no text.
+    const accountChange =
+      command.manualContinuationOfRunId !== undefined && command.creationSource === "server";
     const notification =
       command.manualContinuationOfRunId === undefined
         ? command.notification
         : {
             source: { kind: "system" as const },
             outcome: "updated" as const,
-            summary: "Resumed thread",
+            ...(accountChange
+              ? { summary: "Cuenta cambiada por límite de uso", detail: command.text }
+              : { summary: "Resumed thread" }),
           };
     const dispatchText =
-      command.manualContinuationOfRunId !== undefined
+      command.manualContinuationOfRunId !== undefined && !accountChange
         ? ""
         : delegatedCompletion === undefined
           ? command.text
@@ -17223,7 +17232,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const childResultText = subagentResultForRun(childProjection, {
+        ...childRun,
+        status: outcome,
+      });
+      // Necode: a run stopped by its account's limit can go on by itself after this result, unless
+      // someone also stopped it (getUsageLimitedRuns holds those).
+      const heldByStop =
+        cancelled ||
+        childResult.turnItems.some(
+          (item) =>
+            item.runId === childRun.id &&
+            item.type === "run_interrupt_request" &&
+            item.status !== "cancelled",
+        );
+      const limitFailure = heldByStop
+        ? null
+        : latestRootProviderFailure(childRun, childProjection.turnItems);
+      const result =
+        limitFailure?.class === "usage_limit" && limitFailure.resetAt != null
+          ? { ...childResultText, text: `${childResultText.text}\n\n${CHILD_USAGE_LIMIT_NOTE}` }
+          : childResultText;
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,

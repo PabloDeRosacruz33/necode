@@ -225,6 +225,11 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
         `No device ${deviceId} on ${target === undefined ? "any host" : hostName(target)}.`,
         ...failures,
         "Call device_list for current ids.",
+        ...(input.platform === "android"
+          ? []
+          : [
+              "An iOS simulator that has never been booted is not listed: if you just created this one, run `xcrun simctl boot <udid>` once on its host, then call device_open again.",
+            ]),
       ].join(" "),
     });
   }
@@ -303,16 +308,16 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
 /** The connected desktop app's host of whoever sent the thread's latest message, if it has devices. */
-const personHostId = (threadId: string, devices: ReadonlyArray<DeviceSummary>) =>
-  Effect.gen(function* () {
-    const clientHosts = yield* Effect.serviceOption(ClientDeviceHosts.ClientDeviceHosts);
-    if (Option.isNone(clientHosts)) return undefined;
-    const author = yield* latestAuthorMemberId(threadId);
-    const hostId = author === null ? null : clientHosts.value.hostIdForMember(author);
-    return hostId !== null && devices.some((device) => device.hostId === hostId)
-      ? hostId
-      : undefined;
-  });
+const personHostId = Effect.fn("DeviceToolkit.personHostId")(function* (
+  threadId: string,
+  devices: ReadonlyArray<DeviceSummary>,
+) {
+  const clientHosts = yield* Effect.serviceOption(ClientDeviceHosts.ClientDeviceHosts);
+  if (Option.isNone(clientHosts)) return undefined;
+  const author = yield* latestAuthorMemberId(threadId);
+  const hostId = author === null ? null : clientHosts.value.hostIdForMember(author);
+  return hostId !== null && devices.some((device) => device.hostId === hostId) ? hostId : undefined;
+});
 
 const handlers = {
   device_list: McpToolAccess.readsAsCaller((input) =>

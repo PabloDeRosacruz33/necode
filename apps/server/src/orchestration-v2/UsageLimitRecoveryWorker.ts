@@ -16,6 +16,8 @@ import { routineSpan } from "@t3tools/shared/observability";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
+const FAILOVER_RETRY_MS = 5 * 60 * 1000;
+
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,
@@ -83,21 +85,26 @@ export function limitRecoveryCommand(
 /**
  * Necode: continues a thread its account's usage limit stopped on another account of the same
  * provider, with the same model. The message doubles as the note in the thread.
+ * A rejected command id stays rejected, so each stretch of time tries with a new one.
  */
 export function limitFailoverCommand(
   limited: ProjectionStore.ProjectionUsageLimitedRun,
   route: ProviderAccountFailover.FailoverRoute,
+  nowMs: number,
 ): OrchestrationV2Command {
-  const from = ProviderAccountFailover.providerLabel(route.from);
-  const to = ProviderAccountFailover.providerLabel(route.to);
+  // Never the account's email: the model reads this.
+  const from = route.from.displayName ?? route.from.instanceId;
+  const to = route.to.displayName ?? route.to.instanceId;
   return {
     type: "message.dispatch",
-    commandId: CommandId.make(`limit-failover:${limited.runId}`),
+    commandId: CommandId.make(
+      `limit-failover:${limited.runId}:${route.to.instanceId}:${Math.floor(nowMs / FAILOVER_RETRY_MS)}`,
+    ),
     messageId: MessageId.make(`limit-failover:${limited.runId}`),
     threadId: limited.threadId,
     manualContinuationOfRunId: limited.runId,
     modelSelection: route.selection,
-    text: `Necode: la cuenta «${from}» ha llegado a su límite, así que este hilo sigue con «${to}» y el mismo modelo. Continue where you left off.`,
+    text: `Necode: the account "${from}" reached its usage limit, so this thread now runs on "${to}" with the same model. Connectors that belong to the account may be different. The previous turn was cut off by the limit: its last commands may have finished or may still be running, so check their effects before repeating them. Continue where you left off.`,
     attachments: [],
     dispatchMode: { type: "start_immediately" },
     createdBy: "user",
@@ -139,17 +146,18 @@ const makeSweep = Effect.gen(function* () {
     let limitedPending = false;
     if (failover._tag === "Some") {
       const limitedRuns = yield* projections.getUsageLimitedRuns({ now });
-      limitedPending = limitedRuns.length > 0;
+      limitedPending = limitedRuns.some((limited) => !limited.held);
       for (const limited of limitedRuns) {
-        yield* failover.value.reportLimit(limited.modelSelection.instanceId, limited.resetAt);
+        yield* failover.value.reportLimit(limited.modelSelection, limited.resetAt);
       }
       for (const limited of limitedRuns) {
+        if (limited.held) continue;
         const route = yield* failover.value.route({
           selection: limited.modelSelection,
           projectId: limited.projectId,
         });
         if (route === null) continue;
-        yield* threads.dispatch(limitFailoverCommand(limited, route)).pipe(
+        yield* threads.dispatch(limitFailoverCommand(limited, route, nowMs)).pipe(
           // Messages held behind the limit go on after the continuation.
           Effect.andThen(
             threads.dispatch({

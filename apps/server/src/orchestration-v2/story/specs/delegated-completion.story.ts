@@ -36,6 +36,66 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect.each([
+    { failure: "usage_limit", resetAt: "2999-01-01T00:00:00.000Z", told: 1 },
+    { failure: "usage_limit", resetAt: null, told: 0 },
+    { failure: "provider_error", resetAt: null, told: 0 },
+  ] as const)(
+    "tells the parent once when a child may continue after its $failure failure (reset $resetAt)",
+    ({ failure, resetAt, told }) => {
+      const parent = Thread.ref("limit-parent");
+      const child = Thread.ref("limit-child");
+      const mentions = (text: string | null | undefined) =>
+        (text ?? "").split("stopped at its account's usage limit").length - 1;
+      return story(
+        Story.runningTurn(parent, "delegate a review"),
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /review diff/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(
+          Provider.turnFailed(child, {
+            message: "It failed.",
+            class: failure,
+            ...(resetAt === null ? {} : { resetAt }),
+          }),
+        ),
+        Story.turnStarts(parent, /It failed\./),
+        Story.projection(parent, (p) => {
+          assert.equal(mentions(p.subagents[0]?.result), told);
+          const wake = p.messages.find((m) => m.id === p.runs[1]?.userMessageId);
+          assert.isDefined(wake);
+          assert.equal(mentions(wake.text), told);
+        }),
+      );
+    },
+  );
+
+  it.effect("does not say a child may continue when someone stopped it as its limit hit", () => {
+    const parent = Thread.ref("stopped-limit-parent");
+    const child = Thread.ref("stopped-limit-child");
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.interrupt(child)),
+      Story.call(Provider.interruptTurn, { threadId: child }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(
+        Provider.turnFailed(child, {
+          message: "It failed.",
+          class: "usage_limit",
+          resetAt: "2999-01-01T00:00:00.000Z",
+        }),
+      ),
+      Story.turnStarts(parent, /It failed\./),
+      Story.projection(parent, (p) => {
+        assert.include(p.subagents[0]?.result ?? "", "It failed.");
+        assert.notInclude(p.subagents[0]?.result ?? "", "usage limit");
+      }),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

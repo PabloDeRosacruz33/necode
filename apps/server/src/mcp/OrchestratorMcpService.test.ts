@@ -23,6 +23,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
@@ -583,6 +584,7 @@ describe("OrchestratorMcpService", () => {
               ? []
               : [
                   {
+                    id: "request:mcp-next",
                     kind: "user_input",
                     status: "pending",
                     responseCapability: { type: pendingRequest },
@@ -644,11 +646,23 @@ describe("OrchestratorMcpService", () => {
         const asking = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(asking.timedOut);
         assert.notProperty(asking, "next");
+        assert.deepEqual(asking.pendingRequestIds, [RuntimeRequestId.make("request:mcp-next")]);
+        // The same for a thread that is not this caller's task.
+        const others = yield* service.waitForThread(
+          {
+            ...scope,
+            thread: undefined,
+            client: { sessionId: "other", label: "Claude Code", access: "full-access" },
+          },
+          { threadId: childThreadId },
+        );
+        assert.deepEqual(others.pendingRequestIds, asking.pendingRequestIds);
 
         // A question answered by message does not stop the child.
         pendingRequest = "message";
         const working = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(working.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        assert.notProperty(working, "pendingRequestIds");
         pendingRequest = null;
 
         firstRun = true;
@@ -1302,6 +1316,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         },
       ],
       contextTransfers: [],
+      runtimeRequests: [],
       subagents,
     }) as unknown as OrchestrationV2ThreadProjection;
 
@@ -2821,6 +2836,39 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(rejected.code, "runtime_mode_escalation_denied");
           assert.equal((yield* orchestrator.getThreadProjection(raisedId)).runs.length, 0);
 
+          // A later thread that fails leaves the earlier ones running, so the error names them.
+          const partial = {
+            threads: [
+              request.threads[0]!,
+              { target: { driverKind: ProviderDriverKind.make("claudeAgent") } },
+            ],
+          };
+          const alone = yield* service
+            .createThreads(scope, { threads: [partial.threads[1]!] })
+            .pipe(Effect.flip);
+          assert.notInclude(alone.message, "Already created");
+          const keyed = yield* service
+            .createThreads(scope, { ...partial, clientRequestId: "partial" })
+            .pipe(Effect.flip);
+          assert.equal(keyed.code, alone.code);
+          const [, madeId] = /Already created: (\S+)\. Repeat the same full call/.exec(
+            keyed.message,
+          )!;
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(ThreadId.make(madeId!))).thread.id,
+            madeId,
+          );
+          // Repeating it makes no second copy of the first thread.
+          const repeated = yield* service
+            .createThreads(scope, { ...partial, clientRequestId: "partial" })
+            .pipe(Effect.flip);
+          assert.equal(repeated.message, keyed.message);
+          const unkeyed = yield* service.createThreads(scope, partial).pipe(Effect.flip);
+          assert.match(
+            unkeyed.message,
+            /Already created: \S+\. Send only the missing threads in a new call\.$/,
+          );
+
           const emojiAtLimit = yield* service.createThreads(scope, {
             threads: [{ ...request.threads[0]!, prompt: `${"a".repeat(76)}😀 and more work.` }],
             clientRequestId: "emoji-title",
@@ -3478,6 +3526,32 @@ describe("OrchestratorMcpService provider resolution", () => {
           scheduledTaskId: named.id,
         });
         assert.equal(one.tasks[0]?.prompt, named.prompt);
+      }),
+    );
+
+    it.effect("list_scheduled_tasks says when the last run was and why it failed", () =>
+      Effect.gen(function* () {
+        const upserted = yield* Ref.make(0);
+        const lastRunAt = "2026-10-06T00:00:00.000Z";
+        const lastRunError = "The project folder no longer exists.";
+        const listed = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.flatMap((mcp) => mcp.listScheduledTasks(supervisedClient, { projectId })),
+          Effect.provide(
+            service(
+              [
+                task({ lastRunAt, lastRunStatus: "failed", lastRunError }),
+                task({ id: ScheduledTaskId.make("scheduled-task:never") }),
+              ],
+              null,
+              upserted,
+            ),
+          ),
+        );
+        const [ran, never] = listed.tasks;
+        assert.equal(ran?.lastRunAt, lastRunAt);
+        assert.equal(ran?.lastRunError, lastRunError);
+        assert.notProperty(never, "lastRunAt");
+        assert.notProperty(never, "lastRunError");
       }),
     );
 

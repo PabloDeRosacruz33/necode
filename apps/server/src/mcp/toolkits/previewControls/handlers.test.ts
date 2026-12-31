@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  PreviewTabId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -82,13 +83,23 @@ it.effect.each([
     const listed = yield* toolkit
       .handle("t3_preview_list", {})
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
-    const closed = yield* toolkit
-      .handle("t3_preview_close", { tabId: tab.tabId })
-      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
+    const close = (tabId: string) =>
+      toolkit
+        .handle("t3_preview_close", { tabId: PreviewTabId.make(tabId) })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(layerDependencies));
+    if (projectAccess) {
+      expect((yield* close("tab-unknown")).at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("No open tab tab-unknown in this thread"),
+      });
+      expect((yield* manager.list({ threadId })).sessions).toEqual([tab]);
+    }
+    const closed = yield* close(tab.tabId);
     if (projectAccess) {
       expect(listed.at(-1)?.result).toMatchObject({ sessions: [tab], nextCursor: null });
       expect(closed.at(-1)?.result).toEqual({});
       expect((yield* manager.list({ threadId })).sessions).toEqual([]);
+      expect((yield* close(tab.tabId)).at(-1)?.result).toMatchObject({ code: "invalid_request" });
     } else {
       for (const result of [listed, closed]) {
         expect(result.at(-1)?.result).toMatchObject({

@@ -12,6 +12,7 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
@@ -45,6 +46,8 @@ import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
+// How long after a usage limit ends a turn its thread may still go on by itself on another account.
+const LIMIT_CONTINUATION_WAIT = Duration.seconds(15);
 const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 
 // A message refused before it was stored says why (such as its length), so the script can fix it.
@@ -168,6 +171,37 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
+  /**
+   * The run that went on with a turn a usage limit ended, or nothing when none did. Restarts in
+   * between are followed too. A person continuing a run that someone stopped is their own turn.
+   */
+  const limitContinuation = Effect.fn("WorkflowAgentThreads.limitContinuation")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const { runs } = yield* threads
+      .getThreadRecords(threadId, ["runs"])
+      .pipe(Effect.mapError(failed("Could not read the thread")));
+    const seen = new Set<RunId>([runId]);
+    let current = runs.find((run) => run.id === runId);
+    let last: typeof current;
+    while (current !== undefined) {
+      const { id, status } = current;
+      const next = runs.find(
+        (run) =>
+          !seen.has(run.id) &&
+          (run.restartContinuationOfRunId === id ||
+            run.usageLimitContinuationOfRunId === id ||
+            (status === "failed" && run.manualContinuationOfRunId === id)),
+      );
+      if (next === undefined) break;
+      seen.add(next.id);
+      last = next;
+      current = next;
+    }
+    return last;
+  });
+
   const agents = WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
@@ -276,12 +310,13 @@ const make = Effect.gen(function* () {
       }
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let quietSince = -1;
-      while (true) {
+      let runId = turn.turnId as RunId;
+      watching: while (true) {
         const waited = yield* threads
           .waitForThread({
             projectId: shell.projectId,
             threadId,
-            runId: turn.turnId as RunId,
+            runId,
             timeoutMs: Duration.toMillis(WAIT_SLICE),
           })
           .pipe(Effect.mapError(failed("Could not wait for the turn")));
@@ -319,11 +354,43 @@ const make = Effect.gen(function* () {
           if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
           quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
         }
+        let failure: ReturnType<typeof latestRootProviderFailure> = null;
+        if (run.status === "failed") {
+          const failedRun = run;
+          failure = yield* threads
+            .getThreadRecords(threadId, ["turnItems"], {
+              turnItemRunId: failedRun.id,
+              turnItemTypes: ["error"],
+            })
+            .pipe(
+              Effect.map(({ turnItems }) => latestRootProviderFailure(failedRun, turnItems)),
+              Effect.orElseSucceed(() => null),
+            );
+          if (failure?.class === "usage_limit" && failure.resetAt != null) {
+            // Its thread may go on by itself on another account; that is still this turn, and
+            // failing the step now would start the same work twice.
+            const until =
+              failedRun.completedAt === null
+                ? 0
+                : DateTime.toEpochMillis(failedRun.completedAt) +
+                  Duration.toMillis(LIMIT_CONTINUATION_WAIT);
+            while (true) {
+              const continuation = yield* limitContinuation(threadId, failedRun.id);
+              if (continuation !== undefined) {
+                runId = continuation.id;
+                continue watching;
+              }
+              if ((yield* Clock.currentTimeMillis) >= until) break;
+              yield* Effect.sleep("1 second");
+            }
+          }
+        }
         yield* noteLinked(threadId, turn.startedAt);
         if (run.status !== "completed") {
           // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
           const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          return { ending, detail: run.status, reply: "" };
+          const detail = failure === null ? run.status : `${run.status}: ${failure.message}`;
+          return { ending, detail, reply: "" };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {
@@ -352,6 +419,11 @@ const make = Effect.gen(function* () {
         .getThreadShell(threadId)
         .pipe(Effect.mapError(failed("Could not read the thread")));
       if (shell === null) return "ended" as const;
+      const runId =
+        target.turnId === undefined
+          ? undefined
+          : ((yield* limitContinuation(threadId, target.turnId as RunId))?.id ??
+            (target.turnId as RunId));
       const stopped = yield* threads
         .interruptThread({
           projectId: shell.projectId,
@@ -360,9 +432,7 @@ const make = Effect.gen(function* () {
             `workflow:interrupt:${thread}:${target.turnId ?? ""}:${yield* Clock.currentTimeMillis}`,
           ),
           reason: "Its workflow run was cancelled",
-          ...(target.turnId === undefined
-            ? {}
-            : { runId: target.turnId as RunId, followRestart: true }),
+          ...(runId === undefined ? {} : { runId, followRestart: true }),
         })
         .pipe(Effect.mapError(failed("Could not stop the thread")));
       return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);

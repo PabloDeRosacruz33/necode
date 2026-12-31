@@ -31,6 +31,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
@@ -10849,6 +10850,259 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
     }),
   );
 
+  /** A thread whose first run failed, and optionally the run that went on with it. */
+  const seedFailedStep = Effect.fn("seedFailedStep")(function* (
+    name: string,
+    failure: OrchestrationV2ProviderFailure | null,
+    continuation?: "completed" | "running",
+  ) {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectId = ProjectId.make(name);
+    const threadId = ThreadId.make(name);
+    yield* projects.create({
+      commandId: CommandId.make(`${name}:project`),
+      projectId,
+      title: name,
+      workspaceRoot: `/tmp/${name}`,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${name}:thread`),
+      threadId,
+      projectId,
+      title: name,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const now = yield* DateTime.now;
+    const runOf = (
+      ordinal: number,
+      status: OrchestrationV2Run["status"],
+      continues: Partial<OrchestrationV2Run> = {},
+    ): OrchestrationV2Run => {
+      const id = RunId.make(`${name}:run:${ordinal}`);
+      return {
+        id,
+        threadId,
+        ordinal,
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`${id}:prompt`),
+        rootNodeId: NodeId.make(`${id}:node`),
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: status === "running" ? null : now,
+        checkpointId: null,
+        contextHandoffId: null,
+        ...continues,
+      };
+    };
+    const writeRun = (run: OrchestrationV2Run) =>
+      eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${run.id}:run:${run.status}`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: run,
+          },
+        ],
+      });
+    const writeReply = (run: OrchestrationV2Run, text: string) =>
+      eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${run.id}:message`),
+            type: "message.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: MessageId.make(`${run.id}:reply`),
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              role: "assistant",
+              text,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make(`${run.id}:item`),
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${run.id}:item`),
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: run.ordinal * 100,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "assistant_message",
+              messageId: MessageId.make(`${run.id}:reply`),
+              text,
+              streaming: false,
+            },
+          },
+        ],
+      });
+    const first = runOf(1, "failed");
+    yield* writeRun(first);
+    yield* writeReply(first, "Half of the work.");
+    if (failure !== null) {
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${first.id}:error`),
+            type: "turn-item.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${first.id}:error`),
+              threadId,
+              runId: first.id,
+              nodeId: first.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 101,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure,
+            },
+          },
+        ],
+      });
+    }
+    const goOn = (status: "completed" | "running") =>
+      Effect.gen(function* () {
+        const second = runOf(2, status, { manualContinuationOfRunId: first.id });
+        yield* writeReply(second, "All of the work.");
+        yield* writeRun(second);
+      });
+    if (continuation !== undefined) yield* goOn(continuation);
+    return { threadId, turnId: first.id, goOn };
+  });
+  const usageLimit: OrchestrationV2ProviderFailure = {
+    class: "usage_limit",
+    message: "You've hit your limit.",
+    code: null,
+    retryable: null,
+    resetAt: "2026-12-31T20:00:00.000Z",
+  };
+
+  it.effect("follows a step's turn onto the run that continues it after a usage limit", () =>
+    Effect.gen(function* () {
+      const already = yield* seedFailedStep("workflow-limit-continued", usageLimit, "completed");
+      const soon = yield* seedFailedStep("workflow-limit-soon", usageLimit);
+      yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        assert.deepEqual(yield* agents.result(already), {
+          ending: "completed",
+          detail: "",
+          reply: "All of the work.",
+        });
+        // The failed turn settles a few seconds before its continuation starts.
+        const reading = yield* agents.result(soon).pipe(Effect.forkChild);
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(reading.pollUnsafe());
+        yield* soon.goOn("completed");
+        yield* TestClock.adjust("1 second");
+        assert.equal((yield* Fiber.join(reading)).reply, "All of the work.");
+      }).pipe(Effect.provide(layerWorkflowAgentThreads));
+    }),
+  );
+
+  it.effect("fails a step with the provider's error when nothing continues its turn", () =>
+    Effect.gen(function* () {
+      const limited = yield* seedFailedStep("workflow-limit-ended", usageLimit);
+      const auth = yield* seedFailedStep("workflow-auth-failed", {
+        class: "provider_error",
+        message: "Sign in again.",
+        code: null,
+        retryable: null,
+      });
+      const silent = yield* seedFailedStep("workflow-silent-failure", null);
+      yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        // Neither of these waits for a continuation.
+        assert.deepEqual(yield* agents.result(auth), {
+          ending: "failed",
+          detail: "failed: Sign in again.",
+          reply: "",
+        });
+        assert.deepEqual(yield* agents.result(silent), {
+          ending: "failed",
+          detail: "failed",
+          reply: "",
+        });
+        const reading = yield* agents.result(limited).pipe(Effect.forkChild);
+        yield* TestClock.adjust("16 seconds");
+        const expected = {
+          ending: "failed" as const,
+          detail: "failed: You've hit your limit.",
+          reply: "",
+        };
+        assert.deepEqual(yield* Fiber.join(reading), expected);
+        // Read again later, as a run that resumes does, it is known at once.
+        assert.deepEqual(yield* agents.result(limited), expected);
+      }).pipe(Effect.provide(layerWorkflowAgentThreads));
+    }),
+  );
+
+  it.effect("stops the run that continues a step's turn after a usage limit", () =>
+    Effect.gen(function* () {
+      const step = yield* seedFailedStep("workflow-limit-stopped", usageLimit, "running");
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const asked = yield* Ref.make<ReadonlyArray<RunId | undefined>>([]);
+      const watched = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        ...threads,
+        interruptThread: (input) =>
+          Ref.update(asked, (seen) => [...seen, input.runId]).pipe(
+            Effect.as({ type: "interrupt_requested" } as never),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        yield* agents.interrupt({ threadId: step.threadId, turnId: step.turnId });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads.pipe(Layer.provide(watched))));
+      assert.deepEqual(yield* Ref.get(asked), [RunId.make("workflow-limit-stopped:run:2")]);
+    }),
+  );
+
   it.effect("starts a step's turn without waiting on its issue tracker, and gives up on it", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
@@ -12480,6 +12734,82 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       }),
   );
 
+  it.effect("server account failover keeps its text and says so", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("account-change");
+      const projectId = ProjectId.make("account-change:project");
+      const now = yield* DateTime.now;
+      yield* seedProject({
+        projectId,
+        title: "Account change project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(now),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("account-change:create"),
+        threadId,
+        projectId,
+        title: "Limited thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("account-change:start"),
+        threadId,
+        messageId: MessageId.make("account-change:start"),
+        text: "Start work.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("account-change:interrupted"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "interrupted", completedAt: now },
+          },
+        ],
+      });
+      const messageId = MessageId.make("account-change:continue");
+      const text = "Necode: this thread now runs on another account. Continue where you left off.";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("account-change:continue"),
+        threadId,
+        messageId,
+        manualContinuationOfRunId: source.id,
+        text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "server",
+      });
+      const message = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
+        (candidate) => candidate.id === messageId,
+      );
+      assert.equal(message?.text, text);
+      assert.deepInclude(message?.notification, {
+        summary: "Cuenta cambiada por límite de uso",
+        detail: text,
+      });
+    }),
+  );
+
   it.effect.each([
     "resume",
     "resume-started",
@@ -12497,6 +12827,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "expired-snooze",
     "wake",
     "stop",
+    "stop-snoozed",
     "stop-before-arm",
     "stop-before-arm-mismatched-recovery",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
@@ -12677,8 +13008,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         );
         return;
       }
-      const snooze = scenario === "wake" || scenario === "cancel-resume-keep-snooze";
-      const autoResume = scenario !== "wake";
+      const snooze =
+        scenario === "wake" ||
+        scenario === "cancel-resume-keep-snooze" ||
+        scenario === "stop-snoozed";
+      const autoResume = scenario !== "wake" && scenario !== "stop-snoozed";
       const arm = limitRecoveryCommand(shell, autoResume, DateTime.toEpochMillis(now), snooze);
       assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
       const automaticArm = {
@@ -12841,6 +13175,24 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           reason: "user",
         });
         assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.snoozedUntil);
+      }
+      if (scenario === "stop-snoozed") {
+        const held = Effect.fnUntraced(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          return (yield* projections.getUsageLimitedRuns({ now })).find(
+            (row) => row.threadId === threadId,
+          )?.held;
+        });
+        assert.isFalse(yield* held());
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`recovery:stop:${scenario}`),
+          threadId,
+        });
+        assert.isTrue(yield* held());
+        const { snoozedUntil } = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.equal(DateTime.toEpochMillis(snoozedUntil!), Date.parse(resetAt));
+        return;
       }
       if (scenario === "wake") {
         yield* orchestrator.dispatch({

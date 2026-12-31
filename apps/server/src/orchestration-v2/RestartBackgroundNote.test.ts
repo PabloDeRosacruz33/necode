@@ -11,10 +11,12 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  cancelledRosterTaskWork,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
   previousTurnInterruptedOnFailure,
+  restartCancelledBackgroundWorkNote,
   restartContinuationNote,
   stoppedDelegatedTasksNote,
 } from "./RestartBackgroundNote.ts";
@@ -225,4 +227,24 @@ it("tells the next turn only after a failed run whose turn T3 interrupted", () =
   );
   const later = run(3, claudeThread, { status: "starting", startedAt: at(3), completedAt: null });
   assert.isFalse(told([failed, started(2), later], "interrupted"));
+});
+
+it("names no cause for lost background work when it is unknown", () => {
+  const firstLine = (cause?: "server_restart" | "provider_exit") =>
+    restartCancelledBackgroundWorkNote(lost, cause).split("\n")[0]!;
+  assert.match(
+    firstLine(),
+    /^Note: the previous agent session ended \(server restart or process exit\), and /,
+  );
+  assert.match(firstLine("server_restart"), /^Note: the T3 server restarted, and /);
+  assert.match(firstLine("provider_exit"), /^Note: the agent runtime process exited, and /);
+});
+
+it("keeps the id of a lost task whose description is long", () => {
+  const work = (description: string) =>
+    cancelledRosterTaskWork({ taskId: "task-7", kind: "command", description }).label;
+  assert.equal(work("npm test"), "npm test (id task-7)");
+  const long = work("x".repeat(300));
+  assert.isAtMost(long.length, 160);
+  assert.isTrue(long.endsWith(" (id task-7)"));
 });

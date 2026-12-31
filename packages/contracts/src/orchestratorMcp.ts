@@ -296,12 +296,13 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
-      "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
+      "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or for a remote child with `remoteChild`'s `environmentId` and `threadId`, or the user does. For a remote child, a wait sees it only when it starts or times out, and false can also mean its environment could not be read.",
   }),
   pendingApproval: Schema.NullOr(
     Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
   ).annotate({
-    description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
+    description:
+      "Oldest pending approval, or null. Ends a wait. Grants no approval rights. Always null for a remote child: read `pendingRequestCount` with `t3_thread_read` there.",
   }),
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
@@ -675,6 +676,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
+  /** On a timed-out wait: the questions and approvals the thread is blocked on. Absent when none. */
+  pendingRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
@@ -950,6 +953,13 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  lastRunAt: Schema.optional(IsoDateTime).annotate({
+    description: "When its last run started.",
+  }),
+  lastRunError: Schema.optional(Schema.String).annotate({
+    description:
+      "Why `lastRunStatus` is failed. It can be about an occurrence missed after `lastRunAt`.",
+  }),
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",

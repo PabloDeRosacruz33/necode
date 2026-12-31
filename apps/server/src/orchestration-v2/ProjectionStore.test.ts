@@ -8693,6 +8693,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             runId: sqlShell.latestRunId!,
             modelSelection: original.modelSelection,
             resetAt: "2099-01-01T00:00:00.000Z",
+            held: false,
           });
         } else assert.isUndefined(limited);
         assert.isUndefined(limitedRuns.find((row) => row.threadId === otherThreadId));
@@ -8880,6 +8881,75 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       };
       yield* sql`UPDATE orchestration_v2_projection_threads
         SET payload_json = json_set(payload_json, '$.limitRecovery', json(${encodeUnknownJsonString(recovery)}))
+        WHERE thread_id = ${threadId}`;
+      const assertHeld = Effect.fnUntraced(function* (expected: boolean, reason: string) {
+        const limited = (yield* store.getUsageLimitedRuns({ now })).find(
+          (row) => row.threadId === threadId,
+        );
+        assert.strictEqual(limited?.held, expected, reason);
+      });
+      const setThread = (id: ThreadId, path: string, value: unknown) =>
+        sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, ${path}, json(${encodeUnknownJsonString(value)}))
+          WHERE thread_id = ${id}`;
+      yield* assertHeld(false, "waiting for its reset");
+      yield* setThread(threadId, "$.limitRecovery", { ...recovery, autoResume: false });
+      yield* assertHeld(true, "continuation turned off");
+      yield* setThread(threadId, "$.limitRecovery", {
+        ...recovery,
+        autoResume: false,
+        snooze: true,
+      });
+      yield* assertHeld(false, "snoozed by the server");
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('limit-shell:stop', ${threadId}, ${original.id}, ${original.rootNodeId},
+          99, 'run_interrupt_request', 'completed', ${DateTime.formatIso(now)}, '{}')`;
+      yield* assertHeld(true, "stopped");
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'limit-shell:stop'`;
+      yield* assertHeld(false, "stop removed");
+      const [otherRow] = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${otherThreadId}`;
+      yield* setThread(threadId, "$.lineage.relationshipToParent", "subagent");
+      yield* setThread(threadId, "$.lineage.parentThreadId", otherThreadId);
+      yield* assertHeld(false, "child of an open parent");
+      yield* setThread(otherThreadId, "$.settledOverride", "settled");
+      yield* assertHeld(true, "child of a settled parent");
+      yield* setThread(otherThreadId, "$.settledOverride", null);
+      yield* setThread(otherThreadId, "$.archivedAt", DateTime.formatIso(now));
+      yield* assertHeld(true, "child of an archived parent");
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${otherRow!.payload_json}, deleted_at = ${DateTime.formatIso(now)}
+        WHERE thread_id = ${otherThreadId}`;
+      yield* assertHeld(true, "child of a deleted parent");
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL WHERE thread_id = ${otherThreadId}`;
+      const continuationId = RunId.make("run:limit-shell:continuation");
+      yield* store.apply({
+        id: EventId.make("event:limit-shell:continuation"),
+        type: "run.created",
+        threadId,
+        runId: continuationId,
+        nodeId: NodeId.make("node:limit-shell:continuation"),
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...original,
+          id: continuationId,
+          ordinal: original.ordinal + 1,
+          rootNodeId: NodeId.make("node:limit-shell:continuation"),
+          userMessageId: MessageId.make("message:limit-shell:continuation"),
+          manualContinuationOfRunId: original.id,
+          status: "cancelled",
+          startedAt: null,
+          completedAt: now,
+        },
+      });
+      yield* assertHeld(true, "its continuation was cancelled before it started");
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${continuationId}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(${originalRow!.payload_json}, '$.limitRecovery', json(${encodeUnknownJsonString(recovery)}))
         WHERE thread_id = ${threadId}`;
       assert.isUndefined(
         (yield* store.getLimitRecoveryCandidates({ ...recoveryOptions, autoResume: true })).find(

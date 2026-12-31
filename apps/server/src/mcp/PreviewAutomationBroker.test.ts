@@ -544,6 +544,44 @@ it.effect("fails requests assigned to the stream that is replaced", () =>
   }),
 );
 
+it.effect.each([
+  { operation: "click", mayHaveApplied: true },
+  { operation: "snapshot", mayHaveApplied: false },
+] as const)(
+  "says whether an unanswered $operation may have been applied",
+  ({ operation, mayHaveApplied }) =>
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const delivered = yield* Queue.unbounded<RoutedRequest>();
+      const connect = Effect.gen(function* () {
+        const requests = requestsFrom(yield* broker.connect(makeHost()));
+        yield* Stream.runForEach(requests, (request) => Queue.offer(delivered, request)).pipe(
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+      });
+      const invoke = broker
+        .invoke<void>({ scope, operation, input: {} })
+        .pipe(Effect.flip, Effect.forkScoped);
+      const warning = "It may have been applied.";
+
+      yield* connect;
+      const replaced = yield* invoke;
+      yield* Queue.take(delivered);
+      yield* connect;
+      const disconnected = yield* Fiber.join(replaced);
+      expect(disconnected._tag).toBe("PreviewAutomationClientDisconnectedError");
+      expect(disconnected.message.includes(warning)).toBe(mayHaveApplied);
+
+      const stalled = yield* invoke;
+      yield* Queue.take(delivered);
+      yield* TestClock.adjust("1 minute");
+      const timedOut = yield* Fiber.join(stalled);
+      expect(timedOut._tag).toBe("PreviewAutomationTimeoutError");
+      expect(timedOut.message.includes(warning)).toBe(mayHaveApplied);
+    }),
+);
+
 it.effect(
   "keeps another thread's request alive when one request times out on the shared server browser",
   () =>

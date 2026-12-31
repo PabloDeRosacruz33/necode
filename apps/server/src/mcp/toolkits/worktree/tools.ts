@@ -96,7 +96,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
 // Necode: what the merge dialog does after a merge, for agents that merge (Ultra Deploy).
 const TaskFinishTool = Tool.make("t3_task_finish", {
   description:
-    "Finish a thread's task after its branch was merged into the project's integration branch (e.g. staging) and pushed. A permanent thread (branch ending in -v<N>) continues in -v<N+1>: its folder and branch close and it gets a new branch and folder from the latest integration branch, keeping the conversation, with the setup script running. Any other task's folder and branch are closed; the thread keeps its conversation and gets a fresh folder if someone writes in it again. Fails if the branch is not in origin/<integration branch> yet. Call it for every thread whose branch you merged, never for this agent's own thread.",
+    "Finish a thread's task after its branch was merged into the project's integration branch (e.g. staging) and pushed. A permanent thread (branch ending in -v<N>) continues in -v<N+1>: its folder and branch close and it gets a new branch and folder from the latest integration branch, keeping the conversation, with the setup script running. Any other task's folder and branch are closed; the thread keeps its conversation and gets a fresh folder if someone writes in it again. Fails, saying why, if the branch is not in origin/<integration branch> yet, if that thread is working now, if git cannot remove the folder (e.g. uncommitted files), or for your own thread. Call it for every other thread whose branch you merged.",
   parameters: Schema.Struct({ threadId: ThreadId }),
   success: Schema.Struct({
     outcome: Schema.Literals(["continued", "closed"]),

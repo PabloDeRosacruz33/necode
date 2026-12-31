@@ -17,13 +17,16 @@ import * as ServerSettings from "../serverSettings.ts";
 const windowsFor = (provider: ServerProvider, model: string) =>
   (provider.usageLimits?.windows ?? []).filter((window) => windowLimitsModel(window, model));
 
+/** A run's limit may be its model's alone; limits of the whole account show in its windows. */
+export const limitKey = (instanceId: string, model: string) => `${instanceId}\u0000${model}`;
+
 export function providerLimitedUntil(
   provider: ServerProvider,
   model: string,
   reportedResets: ReadonlyMap<string, number>,
   nowMs: number,
 ): number | null {
-  const resets = [reportedResets.get(provider.instanceId) ?? 0];
+  const resets = [reportedResets.get(limitKey(provider.instanceId, model)) ?? 0];
   for (const window of windowsFor(provider, model)) {
     if (window.usedPercent >= 100 && window.resetsAt !== undefined) {
       resets.push(Date.parse(window.resetsAt));
@@ -87,8 +90,8 @@ export interface FailoverRoute {
 export class ProviderAccountFailover extends Context.Service<
   ProviderAccountFailover,
   {
-    /** Records a usage limit a run hit, so later work avoids that account until `resetAt`. */
-    readonly reportLimit: (instanceId: string, resetAt: string) => Effect.Effect<void>;
+    /** Records a usage limit a run hit, so later work for that model avoids the account until `resetAt`. */
+    readonly reportLimit: (selection: ModelSelection, resetAt: string) => Effect.Effect<void>;
     /** Where work for `selection` should run now, or null to keep it on its own account. */
     readonly route: (input: {
       readonly selection: ModelSelection;
@@ -109,13 +112,14 @@ export const layer = Layer.effect(
     const reportedResets = yield* Ref.make(new Map<string, number>());
 
     return ProviderAccountFailover.of({
-      reportLimit: Effect.fn("ProviderAccountFailover.reportLimit")((instanceId, resetAt) =>
+      reportLimit: Effect.fn("ProviderAccountFailover.reportLimit")((selection, resetAt) =>
         Ref.update(reportedResets, (current) => {
+          const key = limitKey(selection.instanceId, selection.model);
           const resetMs = Date.parse(resetAt);
-          if (!Number.isFinite(resetMs) || resetMs <= (current.get(instanceId) ?? 0)) {
+          if (!Number.isFinite(resetMs) || resetMs <= (current.get(key) ?? 0)) {
             return current;
           }
-          return new Map(current).set(instanceId, resetMs);
+          return new Map(current).set(key, resetMs);
         }),
       ),
       route: Effect.fn("ProviderAccountFailover.route")(

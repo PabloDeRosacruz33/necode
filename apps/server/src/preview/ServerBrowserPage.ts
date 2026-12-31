@@ -65,10 +65,18 @@ export const toOperationError = (
   const message = cause instanceof Error ? cause.message : String(cause);
   const firstLine = message.split("\n")[0] ?? message;
   if (cause instanceof Error && cause.name === "TimeoutError") {
+    const reason = actionabilityReason(cause);
     return new ServerBrowserOperationError({
       tag: "PreviewAutomationTimeoutError",
-      message: withActionabilityReason(firstLine, cause),
-      detail: timeoutMs === undefined ? undefined : { timeoutMs },
+      message: reason === undefined ? firstLine : `${firstLine} ${reason}`,
+      // The agent reads only `detail.reason`; the message stays on this side of the broker.
+      detail:
+        timeoutMs === undefined && reason === undefined
+          ? undefined
+          : {
+              ...(timeoutMs === undefined ? {} : { timeoutMs }),
+              ...(reason === undefined ? {} : { reason }),
+            },
     });
   }
   if (/while parsing selector|Unknown engine|Unexpected token/i.test(message)) {
@@ -90,14 +98,14 @@ export const toOperationError = (
 };
 
 /** Playwright puts why an element was not actionable in its call log, below the first line. */
-const withActionabilityReason = (message: string, cause: Error) => {
+const actionabilityReason = (cause: Error) => {
   // Playwright dims call-log lines with ANSI escapes when colour is on.
   const reason = NodeUtil.stripVTControlCharacters(cause.message)
     .split("\n")
     .map((line) => line.trim())
     .findLast((line) => line.startsWith("- element is "))
     ?.slice(2);
-  return reason === undefined ? message : `${message} Playwright last saw: ${reason}.`;
+  return reason === undefined ? undefined : `Playwright last saw: ${reason}.`;
 };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -936,7 +944,8 @@ const namedTargetTimeout = async (
       : matches === 0
         ? `The click may have happened and removed its target or navigated; check the page before retrying. No element matches ${target} after the timeout; take a fresh snapshot and use its locator.`
         : `The click may have happened; check the page before retrying. ${target} still matches an element after the timeout.`;
-  const message = withActionabilityReason(reason, cause);
+  const seen = actionabilityReason(cause);
+  const message = seen === undefined ? reason : `${reason} ${seen}`;
   return new ServerBrowserOperationError({
     tag: "PreviewAutomationTimeoutError",
     message,
@@ -1031,7 +1040,10 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
           new ServerBrowserOperationError({
             tag: "PreviewAutomationTimeoutError",
             message: `The page did not answer within ${timeout}ms, so no text was typed.`,
-            detail: { timeoutMs: timeout },
+            detail: {
+              timeoutMs: timeout,
+              reason: "The page did not answer, so no text was typed.",
+            },
           }),
         ),
       timeout,
@@ -1255,6 +1267,11 @@ export const evaluate = async (
         new ServerBrowserOperationError({
           tag: "PreviewAutomationTimeoutError",
           message: `Evaluation did not finish within ${timeoutMs}ms and was stopped.`,
+          detail: {
+            timeoutMs,
+            reason:
+              "The script did not finish. Changes it already made remain, and async work it started may still run. Check the page before running it again.",
+          },
         }),
       );
     }, timeoutMs);

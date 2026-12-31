@@ -327,7 +327,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const noteText =
       note.work.length === 0
         ? undefined
-        : restartCancelledBackgroundWorkNote(note.work, input.cause);
+        : restartCancelledBackgroundWorkNote(note.work, input.cause ?? "server_restart");
     const text =
       noteText === undefined
         ? CONTINUE_PROMPT

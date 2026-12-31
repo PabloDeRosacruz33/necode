@@ -18,6 +18,8 @@ const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_C
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
+/** Part of that budget kept for the note on matches left out. */
+const PROXY_NOTE_BYTES = 150;
 // Sessions that ended are never reported here, so keep only the newest.
 const MAX_SESSIONS = 256;
 
@@ -42,7 +44,11 @@ export class McpToolExposure extends Context.Service<
       providerSessionId: string,
       query: string,
       options?: { readonly mode?: McpToolExposureMode | undefined },
-    ) => Effect.Effect<ReadonlyArray<ListedTool>>;
+    ) => Effect.Effect<{
+      readonly tools: ReadonlyArray<ListedTool>;
+      /** Matches left out of `tools`. */
+      readonly omitted: number;
+    }>;
     readonly isListed: (
       providerSessionId: string,
       tool: string,
@@ -101,7 +107,7 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
-      const found = tools()
+      const matches = tools()
         .filter(
           (tool) =>
             tool.name !== TOOL_SEARCH &&
@@ -110,10 +116,10 @@ export const make = (
         )
         .map((tool) => ({ tool, score: score(tool, terms) }))
         .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, MAX_RESULTS)
-        .map((match) => match.tool);
+        .sort((a, b) => b.score - a.score);
+      const found = matches.slice(0, MAX_RESULTS).map((match) => match.tool);
       if (options?.mode === "deferred-proxy") {
+        const budget = MAX_PROXY_SCHEMA_BYTES - PROXY_NOTE_BYTES;
         const results: Array<ListedTool> = [];
         for (const tool of found) {
           const withSchema: ListedTool = {
@@ -121,12 +127,12 @@ export const make = (
             description: tool.description,
             inputSchema: tool.inputSchema,
           };
-          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+          if (utf8Bytes({ tools: [...results, withSchema] }) <= budget) {
             results.push(withSchema);
             continue;
           }
           const compact: ListedTool = { name: tool.name, description: tool.description };
-          if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+          if (utf8Bytes({ tools: [...results, compact] }) <= budget) {
             results.push(compact);
             continue;
           }
@@ -138,7 +144,7 @@ export const make = (
           }
           break;
         }
-        return results;
+        return { tools: results, omitted: matches.length - results.length };
       }
       if (found.length > 0) {
         load(
@@ -147,7 +153,10 @@ export const make = (
         );
         yield* announceListChanged();
       }
-      return found.map(({ name, description }) => ({ name, description }));
+      return {
+        tools: found.map(({ name, description }) => ({ name, description })),
+        omitted: matches.length - found.length,
+      };
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
       mode === "deferred-proxy"

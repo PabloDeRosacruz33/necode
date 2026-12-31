@@ -1,7 +1,7 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
-import { pickFailoverProvider, providerLimitedUntil } from "./ProviderAccountFailover.ts";
+import { limitKey, pickFailoverProvider, providerLimitedUntil } from "./ProviderAccountFailover.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00.000Z");
 const LATER = "2026-10-31T12:00:00.000Z";
@@ -45,7 +45,9 @@ const selection = {
 
 const pick = (
   providers: ReadonlyArray<ServerProvider>,
-  reported: ReadonlyMap<string, number> = new Map([["claudeAgent", Date.parse(LATER)]]),
+  reported: ReadonlyMap<string, number> = new Map([
+    [limitKey("claudeAgent", selection.model), Date.parse(LATER)],
+  ]),
 ) =>
   pickFailoverProvider({
     providers,
@@ -58,14 +60,27 @@ const pick = (
 describe("providerLimitedUntil", () => {
   it("counts a reported limit or a full window until it resets", () => {
     const opus = "claude-opus-5-5";
-    expect(providerLimitedUntil(claude("a"), opus, new Map([["a", Date.parse(LATER)]]), NOW)).toBe(
+    const reported = (until: number) => new Map([[limitKey("a", opus), until]]);
+    expect(providerLimitedUntil(claude("a"), opus, reported(Date.parse(LATER)), NOW)).toBe(
       Date.parse(LATER),
     );
     expect(providerLimitedUntil(claude("a", {}, 100), opus, new Map(), NOW)).toBe(
       Date.parse(LATER),
     );
     expect(providerLimitedUntil(claude("a", {}, 99), opus, new Map(), NOW)).toBeNull();
-    expect(providerLimitedUntil(claude("a"), opus, new Map([["a", NOW - 1]]), NOW)).toBeNull();
+    expect(providerLimitedUntil(claude("a"), opus, reported(NOW - 1), NOW)).toBeNull();
+  });
+
+  it("spares Opus on an account where only a Fable run reported a limit", () => {
+    const reported = new Map([[limitKey("a", "claude-fable-5-2"), Date.parse(LATER)]]);
+    expect(providerLimitedUntil(claude("a"), "claude-fable-5-2", reported, NOW)).toBe(
+      Date.parse(LATER),
+    );
+    expect(providerLimitedUntil(claude("a"), "claude-opus-5-5", reported, NOW)).toBeNull();
+    // A window of the whole account still counts for every model.
+    expect(providerLimitedUntil(claude("a", {}, 100), "claude-opus-5-5", reported, NOW)).toBe(
+      Date.parse(LATER),
+    );
   });
 
   it("only counts a full model-scoped window against that model", () => {
@@ -122,8 +137,8 @@ describe("pickFailoverProvider", () => {
 
   it("does not bounce back to an account that reported its own limit", () => {
     const reported = new Map([
-      ["claudeAgent", Date.parse(LATER)],
-      ["claudeAgent_b", Date.parse(LATER)],
+      [limitKey("claudeAgent", selection.model), Date.parse(LATER)],
+      [limitKey("claudeAgent_b", selection.model), Date.parse(LATER)],
     ]);
     expect(pick([claude("claudeAgent"), claude("claudeAgent_b")], reported)).toBeNull();
   });

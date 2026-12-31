@@ -1,3 +1,4 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
@@ -28,9 +29,13 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
       const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
-      if (
-        sessions.some((session) => session.tabId === input.tabId && session.runtime === "server")
-      ) {
+      const session = sessions.find((candidate) => candidate.tabId === input.tabId);
+      if (session === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `No open tab ${input.tabId} in this thread; it may already be closed. t3_preview_list shows the open tabs.`,
+        });
+      if (session.runtime === "server") {
         const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
         yield* broker.invoke({ scope, operation: "close", input: {}, tabId: input.tabId });
         return {};

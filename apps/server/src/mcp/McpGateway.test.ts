@@ -5,13 +5,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   type OrchestrationV2DomainEvent,
+  ProjectId,
   ProviderInstanceId,
   ProviderThreadId,
   type ResolvedMcpServer,
   RunId,
+  type ServerSettings as ServerSettingsValue,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -20,6 +23,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import { HttpRouter } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -281,10 +287,21 @@ const shared = McpGateway.layer.pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
+const gatewaySettings = (enabled: boolean, servers: ReadonlyArray<ResolvedMcpServer>) => ({
+  mcpGatewayEnabled: enabled,
+  mcpServers: Object.fromEntries(
+    servers.map((server) => [server.name, { enabled: true, transport: server.transport }]),
+  ),
+});
+
 /** The relay as settings currently configure it: these servers, and the Labs switch. */
 const handlerFor = (
   services: Context.Context<McpGateway.McpGateway | McpClientOAuth.McpClientOAuth>,
-  options: { readonly enabled: boolean; readonly servers: ReadonlyArray<ResolvedMcpServer> },
+  options: {
+    readonly enabled: boolean;
+    readonly servers: ReadonlyArray<ResolvedMcpServer>;
+    readonly settings?: Layer.Layer<ServerSettings.ServerSettingsService>;
+  },
 ) =>
   Effect.acquireRelease(
     Effect.sync(() =>
@@ -297,15 +314,10 @@ const handlerFor = (
             McpSignInNotices.layer.pipe(Layer.provide(Layer.mergeAll(projections, eventSink, ids))),
           ),
           Layer.provide(
-            ServerSettings.ServerSettingsService.layerTest({
-              mcpGatewayEnabled: options.enabled,
-              mcpServers: Object.fromEntries(
-                options.servers.map((server) => [
-                  server.name,
-                  { enabled: true, transport: server.transport },
-                ]),
+            options.settings ??
+              ServerSettings.ServerSettingsService.layerTest(
+                gatewaySettings(options.enabled, options.servers),
               ),
-            }),
           ),
         ),
         { disableLogger: true },
@@ -640,6 +652,65 @@ it.live("ends open streams when the credential is revoked or settings change", (
     yield* gateway.serverChanged("logs");
     assert.isFalse(yield* relay!.active);
     assert.isTrue((yield* Effect.promise(() => kept.reader.read())).done);
+  }).pipe(Effect.scoped),
+);
+
+it.live("a save ends open streams only when it changes what the gateway checks", () =>
+  Effect.gen(function* () {
+    const { route, services, gateway, servers } = yield* setup;
+    let saved: ServerSettingsValue = {
+      ...DEFAULT_SERVER_SETTINGS,
+      ...gatewaySettings(true, servers),
+    };
+    const changes = yield* PubSub.unbounded<ServerSettingsValue>();
+    // The watcher asks for its next change only once it has applied the last one.
+    const idle = yield* Queue.unbounded<void>();
+    const save = Effect.fnUntraced(function* (patch: Partial<ServerSettingsValue>) {
+      yield* Queue.take(idle);
+      saved = { ...structuredClone(saved), ...patch };
+      yield* PubSub.publish(changes, saved);
+      yield* Queue.take(idle);
+      yield* Queue.offer(idle, undefined);
+    });
+    const { handler } = yield* handlerFor(services, {
+      enabled: true,
+      servers,
+      settings: Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.sync(() => saved),
+        subscribeChanges: PubSub.subscribe(changes).pipe(
+          Effect.map((subscription) =>
+            Stream.fromEffectRepeat(
+              Queue.offer(idle, undefined).pipe(Effect.andThen(PubSub.take(subscription))),
+            ),
+          ),
+        ),
+      }),
+    });
+    const openRelay = Effect.gen(function* () {
+      yield* route();
+      yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
+      yield* openHeldStream(handler);
+      return (yield* gateway.upstream(scopeOf(threadA, "credential-a"), "logs"))!;
+    });
+
+    const kept = yield* openRelay;
+    yield* save({ defaultThreadEnvMode: "worktree" });
+    assert.isTrue(yield* kept.active);
+
+    const logs = saved.mcpServers.logs!;
+    const projectId = ProjectId.make("project-a");
+    for (const patch of [
+      { mcpServers: { ...saved.mcpServers, logs: { ...logs, enabled: false } } },
+      { projectSettingsOverrides: { [projectId]: { mcpServers: { logs: { enabled: false } } } } },
+      { disabledAgentMcpServers: ["other"] },
+      { mcpGatewayEnabled: false },
+    ] satisfies ReadonlyArray<Partial<ServerSettingsValue>>) {
+      const before = saved;
+      const relay = yield* openRelay;
+      yield* save(patch);
+      assert.isFalse(yield* relay.active, JSON.stringify(Object.keys(patch)));
+      yield* save(before);
+    }
   }).pipe(Effect.scoped),
 );
 

@@ -17,6 +17,7 @@ import {
   type ProviderInstanceId,
   ProviderDriverKind,
   type RunId,
+  type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -126,13 +127,17 @@ export class RemoteDelegation extends Context.Service<
       },
     ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
     /**
-     * The status of the task's run there, or null when it cannot be read: an
-     * unreachable machine reads as no news rather than failing the read here.
+     * The status of the task's run there and the questions its thread is
+     * blocked on, or null when they cannot be read: an unreachable machine
+     * reads as no news rather than failing the read here.
      */
     readonly runStatus: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
-    ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    ) => Effect.Effect<{
+      readonly status: OrchestratorMcpThreadRun["status"];
+      readonly pendingQuestionRequestIds: ReadonlyArray<RuntimeRequestId>;
+    } | null>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -783,6 +788,9 @@ const make = Effect.gen(function* () {
 
   /** A task's thread there that ended without a reply. */
   const noReply = "(The thread in the linked environment ended without a reply.)";
+  /** Follows a failure: a usage limit there can continue in a run this task does not follow. */
+  const remoteFailureNote =
+    "If this was a usage limit, the thread in the linked environment may continue on its own, and that continuation is not reported here. Check it with t3_thread_read and its environmentId before delegating the same work again.";
 
   /**
    * Waits for the task's run there to end, completes the task here, and stops it there if it
@@ -992,11 +1000,12 @@ const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
     );
+    const text = result.text ?? noReply;
     yield* complete(
       parentThreadId,
       taskId,
       terminalStatus(resultRun.status),
-      result.text ?? noReply,
+      resultRun.status === "failed" ? `${text}\n\n${remoteFailureNote}` : text,
       "ran-out",
       undefined,
       result.executedModel,
@@ -1133,7 +1142,13 @@ const make = Effect.gen(function* () {
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      const run = read.recentRuns.find((candidate) => candidate.runId === remote.runId);
+      return run === undefined
+        ? null
+        : {
+            status: run.status,
+            pendingQuestionRequestIds: read.thread.pendingQuestionRequestIds ?? [],
+          };
     },
     Effect.orElseSucceed(() => null),
   );

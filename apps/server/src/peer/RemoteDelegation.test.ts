@@ -115,6 +115,8 @@ interface BoxThread {
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
+  /** The run there is blocked on a question. */
+  readonly asking: Ref.Ref<boolean>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
   readonly laterError: Ref.Ref<string | null>;
@@ -179,6 +181,7 @@ const makeBoxThread = Effect.gen(function* () {
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
+    asking: yield* Ref.make(false),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
     laterError: yield* Ref.make<string | null>(null),
@@ -248,6 +251,9 @@ const serveBox = (thread: BoxThread) => {
   return servePeer(box, boxToolkitLayer(thread));
 };
 
+/** What the parent reads after a failure there. */
+const remoteFailureNote =
+  "If this was a usage limit, the thread in the linked environment may continue on its own, and that continuation is not reported here. Check it with t3_thread_read and its environmentId before delegating the same work again.";
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
 const boxQueuedRunId = RunId.make("run:box-queued");
@@ -285,6 +291,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
       const status = yield* Ref.get(thread.status);
       const runless = yield* Ref.get(thread.runless);
       const model = yield* Ref.get(thread.executedModel);
+      const asking = yield* Ref.get(thread.asking);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
       return shell === null
@@ -305,9 +312,22 @@ const boxToolkitLayer = (thread: BoxThread) => {
                         },
                       ]),
                 ],
-            providerTurns: (model === null
-              ? []
-              : [{ runAttemptId: "attempt:box", ordinal: 1, model }]) as never,
+            providerTurns: (asking
+              ? [{ id: "turn:box", runAttemptId: "attempt:box", ordinal: 1, status: "running" }]
+              : model === null
+                ? []
+                : [{ runAttemptId: "attempt:box", ordinal: 1, model }]) as never,
+            runtimeRequests: (asking
+              ? [
+                  {
+                    id: "request:box",
+                    kind: "user_input",
+                    status: "pending",
+                    responseCapability: { type: "live" },
+                    providerTurnId: "turn:box",
+                  },
+                ]
+              : []) as never,
           };
     });
   // One record per command id, as its receipt replays a repeat.
@@ -1173,6 +1193,15 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       // A running task there needs its local row, not the parent's run or transfer history.
       expect(historyReads).toEqual([]);
 
+      // A question there blocks it as one here would.
+      yield* Ref.set(thread.asking, true);
+      const asking = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(asking.structuredContent).toMatchObject({
+        status: "running",
+        hasPendingQuestion: true,
+      });
+      yield* Ref.set(thread.asking, false);
+
       yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
@@ -1688,15 +1717,18 @@ it.effect.each(["Working before the provider failed."])(
         yield* Ref.set(thread.error, error);
         yield* Ref.set(thread.status, "failed");
         yield* Deferred.succeed(thread.finished, undefined);
+        // Its thread there may go on after a usage limit, which this task does not follow.
+        const reported = `${error}\n\n${remoteFailureNote}`;
         expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
           status: "failed",
-          result: error,
+          result: reported,
         });
         const status = yield* a.call("task_status", { taskId: delegated.taskId });
         expect(status.structuredContent).toMatchObject({
           status: "failed",
-          summary: error,
-          latestTerminalSummary: error,
+          summary: reported,
+          latestTerminalSummary: reported,
+          hasPendingQuestion: false,
         });
         const offered = yield* SubscriptionRef.changes(offers).pipe(
           Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
@@ -1763,7 +1795,7 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
           } else {
             expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
               status: "failed",
-              result,
+              result: `${result}\n\n${remoteFailureNote}`,
             });
           }
           const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);

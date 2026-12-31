@@ -654,9 +654,11 @@ export const DeviceToolOpenInput = Schema.Struct({
       description: "Needed with no `deviceId` when both platforms exist.",
     }),
   ),
-  hostId: Schema.optional(
-    DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
-  ),
+  // Annotated outside the optional: inside it, the description never reaches the tool's schema.
+  hostId: Schema.optional(DeviceHostId).annotate({
+    description:
+      "Host from `device_list`. Default: the Mac of whoever wrote last in this thread, if it is connected and has devices; otherwise the host that has `deviceId`, or this server without one.",
+  }),
 });
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 

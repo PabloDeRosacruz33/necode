@@ -55,6 +55,17 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
 
+const PREVIEW_READ_OPERATIONS: ReadonlySet<PreviewAutomationOperation> = new Set([
+  "status",
+  "snapshot",
+  "waitFor",
+]);
+/** What an agent is told when an operation that changes something was sent and never answered. */
+export const previewUnconfirmedActionReason = (operation: PreviewAutomationOperation) =>
+  PREVIEW_READ_OPERATIONS.has(operation)
+    ? undefined
+    : "It may have been applied. Check with preview_status or preview_snapshot before repeating it.";
+
 const PreviewAutomationTabTargetFields = {
   tabId: Schema.optional(PreviewTabId),
 };
@@ -935,7 +946,8 @@ export class PreviewAutomationClientDisconnectedError extends Schema.TaggedError
   PreviewAutomationRequestErrorFields,
 ) {
   override get message(): string {
-    return `Preview automation client ${this.clientId} disconnected during ${this.operation}.`;
+    const reason = previewUnconfirmedActionReason(this.operation);
+    return `Preview automation client ${this.clientId} disconnected during ${this.operation}.${reason === undefined ? "" : ` ${reason}`}`;
   }
 }
 

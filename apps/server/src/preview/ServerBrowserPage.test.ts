@@ -78,6 +78,60 @@ describe("snapshot deadline diagnostics", () => {
   });
 });
 
+describe("server browser timeout reasons", () => {
+  it("carries what Playwright last saw in the detail that reaches the agent", () => {
+    const cause = Object.assign(
+      new Error("locator.click: Timeout 1000ms exceeded.\nCall log:\n  - element is not visible"),
+      { name: "TimeoutError" },
+    );
+    expect(ServerBrowserPage.toOperationError(cause, 1_000).detail).toEqual({
+      timeoutMs: 1_000,
+      reason: "Playwright last saw: element is not visible.",
+    });
+    const bare = Object.assign(new Error("Timeout 1000ms exceeded."), { name: "TimeoutError" });
+    expect(ServerBrowserPage.toOperationError(bare, 1_000).detail).toEqual({ timeoutMs: 1_000 });
+    expect(ServerBrowserPage.toOperationError(bare).detail).toBeUndefined();
+  });
+
+  it("says what an unfinished script or an unanswered type left behind", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const pending = new Promise<never>(() => {});
+      const cdp = {
+        send: async (method: string) => (method === "Runtime.evaluate" ? pending : {}),
+      } as unknown as CDPSession;
+      const page = { evaluate: () => pending } as unknown as Page;
+      const outcomes = Promise.allSettled([
+        ServerBrowserPage.evaluate(cdp, { expression: "work()" }, 1_000),
+        ServerBrowserPage.type(page, { text: "hello", timeoutMs: 1_000 }),
+      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await outcomes).toMatchObject([
+        {
+          reason: {
+            tag: "PreviewAutomationTimeoutError",
+            detail: {
+              timeoutMs: 1_000,
+              reason: expect.stringContaining("Changes it already made remain"),
+            },
+          },
+        },
+        {
+          reason: {
+            tag: "PreviewAutomationTimeoutError",
+            detail: {
+              timeoutMs: 1_000,
+              reason: "The page did not answer, so no text was typed.",
+            },
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("server browser capture deadlines", () => {
   it("releases control after an unanswered capture and ignores its late reply", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

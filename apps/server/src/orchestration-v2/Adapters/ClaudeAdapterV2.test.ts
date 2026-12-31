@@ -3382,6 +3382,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly apiErrorStatus?: number;
     // null omits the field, as the CLI does on a zero-turn result.
     readonly terminalReason?: SDKResultMessage["terminal_reason"] | null;
+    readonly stopReason?: string;
     readonly usage?: {
       readonly input_tokens: number;
       readonly output_tokens: number;
@@ -3398,7 +3399,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       is_error: input.isError ?? false,
       num_turns: input.numTurns ?? 1,
       result: input.result,
-      stop_reason: "end_turn",
+      stop_reason: input.stopReason ?? "end_turn",
       total_cost_usd: 0,
       usage: input.usage ?? {
         input_tokens: 1,
@@ -8135,6 +8136,154 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         terminal.failure.class,
         apiErrorStatus === 429 ? "usage_limit" : "provider_error",
       );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { terminalReason: "completed" as const, apiErrorStatus: 400, code: "api_error_400" },
+    { terminalReason: null, apiErrorStatus: undefined, code: "sdk_result_error" },
+  ])("fails a turn whose error result has no recognised reason ($code)", (input) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-unrecognised-error"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      const result = "API Error: 400 Request rejected.";
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000697",
+          result,
+          isError: true,
+          terminalReason: input.terminalReason,
+          ...(input.apiErrorStatus === undefined ? {} : { apiErrorStatus: input.apiErrorStatus }),
+        }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.message, result);
+      assert.equal(terminal.failure.code, input.code);
+      assert.equal(terminal.failure.class, "provider_error");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { stopReason: "refusal", status: "completed", reason: "Claude refused to continue" },
+    { stopReason: "max_tokens", status: "completed", reason: "output token limit" },
+    { stopReason: "end_turn", status: "completed", reason: undefined },
+    { stopReason: "refusal", status: "interrupted", reason: undefined },
+  ])("reports why a $status turn stopped early ($stopReason)", (input) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-stop-reason"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000696",
+          result: "Partial.",
+          stopReason: input.stopReason,
+          terminalReason: input.status === "interrupted" ? "aborted_streaming" : "completed",
+        }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, input.status);
+      if (terminal.status === "failed") return;
+      if (input.reason === undefined) assert.isUndefined(terminal.reason);
+      else assert.include(terminal.reason, input.reason);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("explains a tool request denied while no turn is running", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-no-active-turn"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000695", result: "Done." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const signal = yield* Effect.abortSignal;
+      const deny = Effect.fnUntraced(function* (toolName: string, decisionReason?: string) {
+        const result = yield* Effect.promise(() =>
+          harness.getOpenedOptions()!.canUseTool!(
+            toolName,
+            {},
+            {
+              signal,
+              toolUseID: "tool-no-active-turn",
+              requestId: "request-no-active-turn",
+              agentID: "agent-background",
+              ...(decisionReason === undefined ? {} : { decisionReason }),
+            },
+          ),
+        );
+        assert.equal(result?.behavior, "deny");
+        return result?.behavior === "deny" ? result.message : "";
+      });
+
+      const complex = yield* deny("Bash", "\u001b[33mThe command is too complex\u001b[39m");
+      assert.include(complex, "did not run");
+      assert.include(complex, "Reason: The command is too complex");
+      assert.notInclude(complex, "\u001b[");
+      assert.include(yield* deny("Edit"), "Reason: Claude Code gave none.");
+      const removal = yield* deny("Bash", "Dangerous rm operation on: $TARGET");
+      assert.include(removal, "removal safety check denied this command");
+      assert.include(removal, "Warning: Dangerous rm operation on: $TARGET");
+      assert.include(yield* deny("AskUserQuestion"), "did not see this question");
+      assert.isEmpty(harness.events.filter((event) => event.type === "runtime_request.updated"));
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

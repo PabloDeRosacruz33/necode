@@ -2,7 +2,13 @@
 // Only the bytes pass through, never T3's schemas, so foreign payloads and SSE reach the agent
 // as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
 // added here and goes nowhere else.
-import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+import * as NodeUtil from "node:util";
+
+import {
+  mcpServerVariableRecord,
+  type ServerSettings as Settings,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -302,13 +308,34 @@ const makeHandler = Effect.gen(function* () {
   );
 });
 
-/** Settings changes end open relays; their next request is checked against the new settings. */
+/** Everything `gatewayStillAllows` reads from settings. */
+const policyInputs = (settings: Settings) => ({
+  mcpGatewayEnabled: settings.mcpGatewayEnabled,
+  mcpServers: settings.mcpServers,
+  projectSettingsOverrides: settings.projectSettingsOverrides,
+  disabledAgentMcpServers: settings.disabledAgentMcpServers,
+});
+
+/**
+ * Settings changes the gateway's policy reads end open relays; their next request is checked
+ * against the new settings. Any other save leaves calls in progress alone.
+ */
 const layerPolicyWatch = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
-    yield* settings.streamChanges.pipe(
-      Stream.runForEach(() => gateway.policyChanged),
+    const changes = yield* settings.subscribeChanges;
+    let applied = yield* settings.getSettings.pipe(
+      Effect.map(policyInputs),
+      Effect.orElseSucceed(() => undefined),
+    );
+    yield* changes.pipe(
+      Stream.runForEach((next) => {
+        const inputs = policyInputs(next);
+        if (NodeUtil.isDeepStrictEqual(inputs, applied)) return Effect.void;
+        applied = inputs;
+        return gateway.policyChanged;
+      }),
       Effect.forkScoped,
     );
   }),

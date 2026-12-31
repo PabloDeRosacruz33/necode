@@ -245,6 +245,8 @@ export interface ProjectionUsageLimitedRun {
   readonly runId: RunId;
   readonly modelSelection: ModelSelection;
   readonly resetAt: string;
+  /** Must not go on by itself: someone stopped it, its parent is done, or it already continued. */
+  readonly held: boolean;
 }
 
 export type ProjectionThreadPullRequests = Pick<
@@ -6210,10 +6212,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly run_id: string;
           readonly model_selection: string;
           readonly reset_at: string;
+          readonly held: number;
           readonly failure_payload_json: string;
           readonly last_error: string | null;
         }>`
         SELECT t.thread_id, json_extract(t.payload_json, '$.projectId') AS project_id, r.run_id,
+          COALESCE(
+            (
+              -- A person turned the continuation off. The automatic snooze has it off with snooze on.
+              json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
+              AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 0
+              AND COALESCE(json_extract(t.payload_json, '$.limitRecovery.snooze'), 0) = 0
+            )
+            -- A Stop, before or after the limit failure landed.
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_turn_items stop
+              WHERE stop.thread_id = t.thread_id AND stop.run_id = r.run_id
+                AND stop.type = 'run_interrupt_request' AND stop.status <> 'cancelled'
+            )
+            -- A continuation cancelled before it started leaves this run as the latest again.
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs continuation
+              WHERE continuation.thread_id = t.thread_id
+                AND json_extract(continuation.payload_json, '$.manualContinuationOfRunId') = r.run_id
+            )
+            -- Abandoned work, as in getLimitRecoveryCandidates.
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads parent
+              WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                AND (
+                  json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+                  OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
+                  OR parent.deleted_at IS NOT NULL
+                )
+            ),
+            0
+          ) AS held,
           json_extract(r.payload_json, '$.modelSelection') AS model_selection,
           json_extract(item.payload_json, '$.failure.resetAt') AS reset_at,
           item.payload_json AS failure_payload_json,
@@ -6285,6 +6320,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runId: RunId.make(row.run_id),
             modelSelection,
             resetAt: row.reset_at,
+            held: row.held === 1,
           });
         }
         return limited;

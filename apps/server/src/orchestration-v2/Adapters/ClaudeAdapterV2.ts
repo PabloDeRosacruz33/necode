@@ -4572,6 +4572,41 @@ function requiresClaudeApproval(context: ActiveClaudeTurnContext): boolean {
   return policy.installPermissionCallback || policy.permissionMode === "bypassPermissions";
 }
 
+type ClaudePermissionCallbackOptions = Parameters<CanUseTool>[2];
+
+function claudeDecisionReason(options: ClaudePermissionCallbackOptions): string {
+  return NodeUtil.stripVTControlCharacters(options.decisionReason ?? "").trim();
+}
+
+function claudeRemovalCheckDenial(
+  toolName: string,
+  permissionMode: PermissionMode | undefined,
+  options: ClaudePermissionCallbackOptions,
+): string | undefined {
+  const safetyReason = claudeDecisionReason(options);
+  // The SDK omits the CLI's dangerousRemoval discriminator, so match its removal warnings.
+  return toolName === "Bash" &&
+    permissionMode === "bypassPermissions" &&
+    options.matchedAskRule === undefined &&
+    (/^Dangerous rm(?:dir)?\b/i.test(safetyReason) ||
+      /\bdangerous removal\b/i.test(safetyReason) ||
+      safetyReason === "This shell -c script runs rm and could not be checked" ||
+      safetyReason === "A permission rule denies a command in this shell -c script")
+    ? `Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: ${safetyReason}`
+    : undefined;
+}
+
+function claudeNoActiveTurnDenial(
+  toolName: string,
+  options: ClaudePermissionCallbackOptions,
+): string {
+  if (toolName === "AskUserQuestion") {
+    return "The user did not see this question and did not reject it: no turn of this thread was running, so it could not be shown. Continue with what does not depend on the answer, and include the question in your final answer.";
+  }
+  const reason = claudeDecisionReason(options);
+  return `This tool call did not run, and the user did not reject it. Claude Code asked for the user's approval, but no turn of this thread was running, so nobody could be asked. If Claude Code's reason below supplies a safe rewrite, use it. If it says the command was too complex to check, use simpler separate commands. Do not get around the check by splitting up a removal, or by using a script, another tool or another shell. Otherwise continue without this call, and say in your final answer what you could not run and why. Reason: ${reason === "" ? "Claude Code gave none." : reason}`;
+}
+
 function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
   return JSON.stringify({
     permissionMode: policy.permissionMode,
@@ -5636,6 +5671,17 @@ function terminalResultError(
   }
 }
 
+function unfinishedStopReason(result: SDKResultMessage | undefined): string | undefined {
+  switch (result?.stop_reason) {
+    case "refusal":
+      return "Claude refused to continue, so this turn may have ended before the work was finished. Check what was done, then rephrase the request or do the rest another way.";
+    case "max_tokens":
+      return "Claude reached the output token limit, so its last reply may be cut off. Check what was done, then ask it to continue from there.";
+    default:
+      return undefined;
+  }
+}
+
 function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
@@ -5659,7 +5705,7 @@ function terminalStatusFromResult(
     return isOverloadedResult(message) ||
       message.api_error_status === 429 ||
       terminalResultError(message.terminal_reason, failureHint) !== undefined ||
-      (message.is_error && failureHint !== undefined)
+      message.is_error
       ? "failed"
       : "completed";
   }
@@ -11367,6 +11413,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const threadDisposition = input.threadDisposition ?? "reusable";
           const promptDropped = input.status !== "completed" && input.promptDropped === true;
+          const stopReason =
+            input.status === "completed" ? unfinishedStopReason(input.result) : undefined;
           const terminalEvent: ProviderAdapter.ProviderAdapterV2Event =
             input.status === "failed"
               ? {
@@ -11398,6 +11446,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   runOrdinal: input.context.input.runOrdinal,
                   status: input.status,
                   failure: null,
+                  ...(stopReason === undefined ? {} : { reason: stopReason }),
                   threadDisposition,
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 };
@@ -14403,7 +14452,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (context === null) {
             return {
               behavior: "deny",
-              message: "Claude V2 adapter has no active turn for this tool request.",
+              message:
+                claudeRemovalCheckDenial(
+                  toolName,
+                  (yield* Ref.get(queryContext))?.permissionMode,
+                  callbackOptions,
+                ) ?? claudeNoActiveTurnDenial(toolName, callbackOptions),
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
@@ -14561,22 +14615,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const activePermissionMode =
             (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
-          const safetyReason = NodeUtil.stripVTControlCharacters(
-            callbackOptions.decisionReason ?? "",
-          ).trim();
-          // The SDK omits the CLI's dangerousRemoval discriminator, so match its removal warnings.
-          if (
-            toolName === "Bash" &&
-            activePermissionMode === "bypassPermissions" &&
-            callbackOptions.matchedAskRule === undefined &&
-            (/^Dangerous rm(?:dir)?\b/i.test(safetyReason) ||
-              /\bdangerous removal\b/i.test(safetyReason) ||
-              safetyReason === "This shell -c script runs rm and could not be checked" ||
-              safetyReason === "A permission rule denies a command in this shell -c script")
-          ) {
+          const removalDenial = claudeRemovalCheckDenial(
+            toolName,
+            activePermissionMode,
+            callbackOptions,
+          );
+          if (removalDenial !== undefined) {
             return {
               behavior: "deny",
-              message: `Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: ${safetyReason}`,
+              message: removalDenial,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }

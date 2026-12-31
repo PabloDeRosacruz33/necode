@@ -62,6 +62,12 @@ const handlers = {
           code: "capability_denied",
           message: "This credential cannot change worktrees.",
         });
+      if (context.thread?.threadId === input.threadId)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "A thread cannot finish its own task: that would remove the folder it is working in. Ask another thread or the user to do it.",
+        });
       yield* readThread(input.threadId);
       const tasks = yield* TaskLifecycle.make;
       return yield* tasks.finishThreadTask(input.threadId).pipe(

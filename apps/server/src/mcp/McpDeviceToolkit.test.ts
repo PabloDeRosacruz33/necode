@@ -13,15 +13,18 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { McpSchema, McpServer } from "effect/ai";
+import { McpSchema, McpServer, Tool } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
+import * as ClientDeviceHosts from "../device/ClientDeviceHosts.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as TeamService from "../team/TeamService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import { DeviceToolkit } from "./toolkits/device/tools.ts";
 
 const environmentId = EnvironmentId.make("environment-device-test");
 const threadId = ThreadId.make("thread-device-test");
@@ -344,6 +347,7 @@ describe("device targeting across hosts", () => {
     shell: (
       id: ThreadId,
     ) => OrchestrationV2ThreadShell | null = McpToolAccessTestkit.liveThreadShell,
+    layerPeople: Layer.Layer<never> = Layer.empty,
   ) => {
     const opened: Array<{ hostId: string; deviceId: string }> = [];
     const closed: Array<{ hostId?: string | undefined; deviceId?: string | undefined }> = [];
@@ -416,6 +420,7 @@ describe("device targeting across hosts", () => {
             }),
           ),
           Layer.provide(layerDevices),
+          Layer.provideMerge(layerPeople),
           Layer.provide(layerProjectsMock),
           Layer.provide(
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" }),
@@ -449,6 +454,44 @@ describe("device targeting across hosts", () => {
             expect(result.structuredContent).toHaveProperty("open", open);
           }),
       ),
+  );
+
+  it.effect("opens on the host the hostId description promises when none is given", () => {
+    const layerPeople = Layer.merge(
+      Layer.mock(TeamService.TeamService)({ latestAuthorForThread: () => Effect.succeed("ana") }),
+      Layer.mock(ClientDeviceHosts.ClientDeviceHosts)({ hostIdForMember: () => macHost.id }),
+    );
+    const openIos = (layer?: Layer.Layer<never>, args: Record<string, unknown> = {}) =>
+      run(
+        [],
+        ({ opened, call }) =>
+          call("device_open", { platform: "ios", ...args }).pipe(Effect.as(opened)),
+        {},
+        undefined,
+        layer,
+      );
+    return Effect.gen(function* () {
+      expect(yield* openIos(layerPeople)).toEqual([macOpen]);
+      expect(yield* openIos()).toEqual([localOpen]);
+      expect(yield* openIos(undefined, { deviceId: macIphone.id })).toEqual([macOpen]);
+      const schema = JSON.stringify(Tool.getJsonSchema(DeviceToolkit.tools.device_open));
+      expect(schema).toContain("Default: the Mac of whoever wrote last in this thread");
+      expect(schema).not.toContain("Default local");
+    });
+  });
+
+  it.effect("tells how to boot a new iOS simulator the list leaves out", () =>
+    run([], ({ opened, call }) =>
+      Effect.gen(function* () {
+        const result = yield* call("device_open", { deviceId: "NEW-UDID" });
+        expect(result.isError).toBe(true);
+        expect(text(result)).toContain("xcrun simctl boot <udid>");
+        const android = yield* call("device_open", { deviceId: "Pixel_99", platform: "android" });
+        expect(text(android)).not.toContain("simctl");
+        expect(opened).toEqual([]);
+        expect(DeviceToolkit.tools.device_list.description).toContain("simctl boot");
+      }),
+    ),
   );
 
   it.effect("opens a device id that exists only on another host", () =>

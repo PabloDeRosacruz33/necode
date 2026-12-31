@@ -6,7 +6,7 @@
 #
 # Every night it removes what is regenerable and no longer in use:
 #   - /private/tmp, $TMPDIR and /Volumes/NecoraDev/tmp entries older than 2 days that no process
-#     has open (system folders in $TMPDIR are left alone);
+#     has open (system folders in $TMPDIR, git checkouts and folders with a .keep file are left alone);
 #   - Xcode DerivedData folders unused for 7 days (DerivedData itself lives on the external disk);
 #   - simulators whose runtime is gone.
 # It logs what it freed to ~/.cache/necode-cleanup/cleanup.log.
@@ -62,6 +62,8 @@ run() {
   local dir entry name
   for dir in /private/tmp "${TMPDIR%/}" "$EXTERNAL_TMP"; do
     [ -d "$dir" ] || continue
+    # macOS can refuse launchd access to /Volumes: say so instead of looking like a clean run.
+    ls "$dir" >/dev/null 2>&1 || { log "cannot read $dir: not cleaned"; continue; }
     while IFS= read -r entry; do
       name="$(basename "$entry")"
       # $TMPDIR also holds macOS services' own folders; there, only what builds and agents make.
@@ -73,6 +75,8 @@ run() {
         esac
       fi
       case "$name" in .*) continue ;; esac
+      # Work, not scratch: git checkouts, and folders marked with a .keep file.
+      { [ -e "$entry/.git" ] || [ -e "$entry/.keep" ]; } && continue
       grep -qxF "$entry" <<<"$open" && continue
       rm -rf "$entry" && log "removed $entry"
     done < <(find "$dir" -maxdepth 1 -mindepth 1 -user "$(id -un)" -mtime +2 2>/dev/null)

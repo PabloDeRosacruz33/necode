@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 
-import { Story, Thread } from "../Story.ts";
+import { Provider, Story, Thread } from "../Story.ts";
 
 // Necode: a message the account failover moves to another account says so in the thread, since
 // the composer still shows the account it was sent to.
@@ -62,6 +63,34 @@ describe("Spec: Necode account failover", () => {
           "«Claude - Frontera» está al límite de uso, así que este mensaje va con «Necora Claude».",
         );
       }),
+    );
+  });
+
+  it.effect("sends the account-change note to the model on a native resume", () => {
+    const t1 = Thread.ref("account-change");
+    const resume = Thread.continue(t1);
+    const text = "Necode: this thread now runs on another account. Continue where you left off.";
+    return Story.make({
+      name: "necode-account-change",
+      providers: { codex: { supportsResumeTurn: true } },
+    })(
+      Story.runningTurn(t1, "Original request"),
+      Story.emit(Provider.turnInterrupted(t1)),
+      Story.when({
+        ...resume,
+        build: (ctx, tid) =>
+          resume
+            .build(ctx, tid, tid)
+            .pipe(
+              Effect.map((command) =>
+                command.type === "message.dispatch"
+                  ? { ...command, text, creationSource: "server" as const }
+                  : command,
+              ),
+            ),
+      }),
+      Story.turnStarts(t1, text),
+      Story.runs(t1, ["interrupted", "running"]),
     );
   });
 });

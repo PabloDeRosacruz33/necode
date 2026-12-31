@@ -1832,6 +1832,29 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         failure: OrchestratorMcpFailure,
         failureMode: "return",
       });
+      // Off until the end, so the lists checked before stay short.
+      let inventoryOn = false;
+      const inventoryTool = <const Name extends string>(name: Name) =>
+        Tool.make(name, {
+          description: `Inventory. ${"y".repeat(700)}`,
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }).annotate(McpSchema.EnabledWhen, () => inventoryOn);
+      const InventoryToolkit = Toolkit.make(
+        inventoryTool("inventory_01"),
+        inventoryTool("inventory_02"),
+        inventoryTool("inventory_03"),
+        inventoryTool("inventory_04"),
+        inventoryTool("inventory_05"),
+        inventoryTool("inventory_06"),
+        inventoryTool("inventory_07"),
+        inventoryTool("inventory_08"),
+        inventoryTool("inventory_09"),
+        inventoryTool("inventory_10"),
+        inventoryTool("inventory_11"),
+        inventoryTool("inventory_12"),
+      );
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
         tool("preview_open", "Opens a browser preview."),
@@ -1855,6 +1878,23 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               oversized_budget_tool: reads,
               small_budget_tool: reads,
               disabled_secret: reads,
+            }),
+          ),
+          McpHttpServer.toolkitRegistration(
+            InventoryToolkit,
+            McpToolAccess.toLayer(InventoryToolkit, {
+              inventory_01: reads,
+              inventory_02: reads,
+              inventory_03: reads,
+              inventory_04: reads,
+              inventory_05: reads,
+              inventory_06: reads,
+              inventory_07: reads,
+              inventory_08: reads,
+              inventory_09: reads,
+              inventory_10: reads,
+              inventory_11: reads,
+              inventory_12: reads,
             }),
           ),
           McpHttpServer.layerDeviceToolkit,
@@ -2049,6 +2089,19 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           inputSchema: expect.objectContaining({ type: "object" }),
         },
       ]);
+
+      // Matches past the limit, or past the proxy's budget, are counted in a note.
+      inventoryOn = true;
+      for (const client of [deferring, proxying]) {
+        const answer = (yield* client.call("tool_search", { query: "inventory" })).result
+          ?.structuredContent as { readonly tools: ReadonlyArray<unknown>; readonly note?: string };
+        expect(answer.note).toBe(
+          `${12 - answer.tools.length} more matched. Search again with a more specific query or an exact tool name.`,
+        );
+        if (client === deferring) expect(answer.tools).toHaveLength(10);
+        else expect(Buffer.byteLength(JSON.stringify(answer), "utf8")).toBeLessThanOrEqual(8_000);
+      }
+      inventoryOn = false;
 
       // tool_call invokes optional tools, preserves image content, blocks disabled/meta tools, and returns schema on bad args.
       expect(
