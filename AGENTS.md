@@ -1,4 +1,15 @@
-# T3 Code
+# Necode
+
+This repository is Necode, Necora's private fork of T3 Code. Everything below comes from T3 Code and still applies, except where this section says otherwise. Where it says "T3 Code", read Necode.
+
+- **People:** Roi and Pablo own it. Write to them in Spanish from Spain, in plain words; Roi does not program.
+- **Branches:** work lands on `necode` at `origin`. Say in the commit who you are and what you were after: `Arnés: <which harness, for whom> · Objetivo: <the outcome>`. When two changes collide, keep both objectives; Pablo decides on the interface and Roi on the backend.
+- **`upstream` is pingdotgg/t3code.** Merge from it only when Roi or Pablo ask, because a merge can silently unhook what Necode adds. Then run `scripts/necode/check-necode.sh`, which tests exactly those features, and add new ones to its list.
+- **Installing and releasing:** `scripts/necode/install-mac-app.sh` is the only way to install the Mac app: it is the server every open thread runs on. `release-mac.sh` and `release-ios.sh` reach everyone's devices, so run them only when asked.
+- **Access:** this is a closed team, so threads and machine links default to Full access.
+- **If an instruction here is wrong or gets in the way,** fix it in the same change and mention it in your reply. Ask first if it protects data, secrets or the live install.
+
+## About T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
@@ -47,8 +58,8 @@ Of note: Most T3 Code contributions will come from T3 Code itself, often control
 
 ## The three ways to hurt yourself
 
-1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-2. **Writing to the live install.** `~/.t3/userdata` is the developer's real T3 Code database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
+1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port after confirming its folder is your worktree (macOS: `lsof -nP -iTCP:<port> -sTCP:LISTEN`, then `lsof -a -p <pid> -d cwd`; Linux: `ss -H -ltnp`, then `/proc/<pid>/cwd`).
+2. **Writing to the live install.** `~/.necode/userdata` is the real Necode database of everyone on this machine, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
 
 ## Hit every surface
